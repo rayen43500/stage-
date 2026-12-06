@@ -3,6 +3,7 @@ import {
   Alert,
   BackHandler,
   Image,
+  ImageBackground,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
@@ -24,71 +25,112 @@ import * as SecureStore from "expo-secure-store";
 import * as Location from "expo-location";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons } from "@expo/vector-icons";
+import { useFonts } from "expo-font";
+import { Fraunces_600SemiBold } from "@expo-google-fonts/fraunces/600SemiBold";
+import { Fraunces_700Bold } from "@expo-google-fonts/fraunces/700Bold";
+import { Fraunces_600SemiBold_Italic } from "@expo-google-fonts/fraunces/600SemiBold_Italic";
 import axios from "axios";
-import heroImage from "../assets/sos-link-hero.png";
+import { mapsAvailable, MapView, Marker, Circle, Callout, PROVIDER_GOOGLE } from "./components/maps/MapKit";
 import logoImage from "../assets/icon.png";
+// Vraies photos sous licence libre (Wikimedia Commons), aucune image générée :
+// - hero-paris / paris-seine : « Pont des Invalides and the Eiffel Tower », Pierre Blaché, CC0
+// - produce : « Fresh Vegetable Produce », Sven Scheuermeier, CC0
+// - crate : « Crate of fruit and vegetables », domaine public
+import photoParis from "../assets/photos/hero-paris.jpg";
+import photoSeine from "../assets/photos/paris-seine.jpg";
+import photoProduce from "../assets/photos/produce.jpg";
+import photoCrate from "../assets/photos/crate.jpg";
 
-// Palette officielle Solid'Aid
+// Vert forêt profond + accent orange, sur fond crème.
 const colors = {
-  primary: "#0F7D63",       // Principal Confiance
-  primaryDark: "#063D2E",   // Titres Contraste
-  mintSoft: "#E8F6F1",      // Fond Doux
-  mintSurface: "#CDEDDC",   // Surfaces Légères
-  background: "#F4FAF8",    // Fond neutre de l'application
-  cardBg: "#FFFFFF",        // Fond des cartes
-  success: "#22C55E",       // Succès / Validation
-  alert: "#F59E0B",         // Alerte / Urgence jaune
-  info: "#3B82F6",          // Information / Liens
-  danger: "#DC2626",        // Urgence critique rouge
-  textPrimary: "#063D2E",   // Texte foncé
-  textSecondary: "#4A6B60", // Texte secondaire
-  textMuted: "#8AA099",     // Texte grisé
-  border: "#D6E8E0",        // Bordure subtile
-  borderLight: "#E8F2ED"
+  primary: "#1E5B3E",
+  primaryDark: "#15402B",
+  mintSoft: "#E4EEE6",
+  mintSurface: "#C8DCCD",
+  background: "#F4F1EA",
+  paper: "#F4F1EA",
+  sand: "#EAE5DA",
+  cardBg: "#FFFFFF",
+  clay: "#E07A2F",
+  claySoft: "#FBEBDD",
+  sun: "#F2B04A",
+  sunSoft: "#FCF1DA",
+  success: "#2E8B57",
+  alert: "#D98A1C",
+  info: "#2F6DA8",
+  danger: "#D23C2F",
+  textPrimary: "#1A2B22",
+  textSecondary: "#56625B",
+  textMuted: "#8F988F",
+  border: "#E4DED2",
+  borderLight: "#EDE8DE"
 };
 
-const createUser = async () => {
-  if (!newUserDraft.email.trim() || newUserDraft.password.length < 8) {
-    Alert.alert("Champs invalides", "Un e-mail et un mot de passe de 8 caractères minimum sont requis.");
-    return;
-  }
+// Titres en Fraunces (serif chaleureuse), texte courant en police système.
+const fonts = {
+  display: "Fraunces_700Bold",
+  displaySemi: "Fraunces_600SemiBold",
+  displayItalic: "Fraunces_600SemiBold_Italic"
+};
+
+const PARIS_REGION = { latitude: 48.8566, longitude: 2.3522, latitudeDelta: 0.08, longitudeDelta: 0.08 };
+const urgencyColors = { red: "#D23C2F", yellow: "#D98A1C", green: "#1E5B3E" };
+const urgencyLabels = { red: "Critique", yellow: "Important", green: "Stable" };
+
+// "12 Rue X, 75010 Paris" à partir d'un résultat expo-location.
+function formatGeocodedAddress(place) {
+  if (!place) return "";
+  const street = [place.streetNumber, place.street].filter(Boolean).join(" ");
+  const city = [place.postalCode, place.city || place.subregion].filter(Boolean).join(" ");
+  return [street || place.name, city].filter(Boolean).join(", ");
+}
+
+// Sur Android, expo-location refuse de convertir adresse <-> position sans la permission
+// de localisation. On la demande une seule fois par session ; si elle est refusée,
+// la carte reste utilisable, seule l'adresse automatique est perdue.
+let geocodePermissionAsked = false;
+async function ensureGeocodePermission() {
+  if (Platform.OS === "web") return false;
   try {
-    await api.post("/admin/users", newUserDraft);
-    setUserComposerVisible(false);
-    setNewUserDraft({ email: "", password: "", role: "citizen", consentRgpd: true });
-    Alert.alert("Succès", "Utilisateur créé.");
-    load();
-  } catch (e) {
-    Alert.alert("Erreur", errorMessage(e));
+    const current = await Location.getForegroundPermissionsAsync();
+    if (current.status === "granted") return true;
+    if (geocodePermissionAsked || !current.canAskAgain) return false;
+    geocodePermissionAsked = true;
+    const asked = await Location.requestForegroundPermissionsAsync();
+    return asked.status === "granted";
+  } catch {
+    return false;
   }
-};
+}
 
-const editReport = (report) => {
-  setReportDraft({
-    ...report,
-    adminNotes: report.adminNotes || "",
-    fulfilledNeeds: report.fulfilledNeeds || []
-  });
-};
-
-const saveReport = async () => {
+async function reverseGeocode(latitude, longitude) {
+  if (!(await ensureGeocodePermission())) return "";
   try {
-    await api.patch(`/reports/${reportDraft._id}`, {
-      adminNotes: reportDraft.adminNotes,
-      fulfilledNeeds: reportDraft.fulfilledNeeds
-    });
-    setSelectedReport({ ...selectedReport, adminNotes: reportDraft.adminNotes, fulfilledNeeds: reportDraft.fulfilledNeeds });
-    setReportDraft(null);
-    Alert.alert("Succès", "Signalement mis à jour.");
-    load();
-  } catch (e) {
-    Alert.alert("Erreur", errorMessage(e));
+    const [place] = await Location.reverseGeocodeAsync({ latitude, longitude });
+    return formatGeocodedAddress(place) || place?.formattedAddress || "";
+  } catch {
+    return "";
   }
-};
+}
+
+// Adresse saisie -> [longitude, latitude], ou null si introuvable / non disponible.
+async function geocodeAddress(text) {
+  const query = (text || "").trim();
+  if (!query || !(await ensureGeocodePermission())) return null;
+  try {
+    const [hit] = await Location.geocodeAsync(query);
+    return hit ? [hit.longitude, hit.latitude] : null;
+  } catch {
+    return null;
+  }
+}
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL || "https://stage-cqe9.onrender.com/api";
-const api = axios.create({ baseURL: API_URL, timeout: 30000 });
+// L'hébergement peut mettre jusqu'à une minute à se réveiller après une période d'inactivité.
+const api = axios.create({ baseURL: API_URL, timeout: 70000 });
+// Réveille le serveur dès l'ouverture de l'app, pendant que l'utilisateur lit l'écran d'accueil.
+const warmUpServer = () => api.get("/health", { timeout: 70000 }).catch(() => {});
 
 // Session token: stored encrypted (Android Keystore / iOS Keychain) on mobile.
 // The web build has no secure storage, so it falls back to AsyncStorage.
@@ -146,7 +188,7 @@ const statusLabels = {
   in_progress: "En cours",
   resolved: "Résolu",
   removed: "Retiré",
-  declared: "Déclaré",
+  declared: "En attente",
   assigned: "Assigné",
   collected: "Collecté",
   cancelled: "Annulé"
@@ -155,75 +197,63 @@ const services = needs.slice(0, -1);
 const initialCoords = [2.3522, 48.8566];
 
 function errorMessage(error) {
-  return error.response?.data?.message || "Une erreur est survenue. Vérifiez la connexion au serveur.";
+  if (error.response?.data?.message) return error.response.data.message;
+  if (error.code === "ECONNABORTED") return "Le serveur met du temps à répondre. Réessayez dans quelques secondes.";
+  if (!error.response) return "Pas de connexion internet. Vérifiez votre réseau puis réessayez.";
+  return "Une erreur est survenue. Réessayez dans un instant.";
 }
 function formatDate(value) {
   return value ? new Date(value).toLocaleDateString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 }
 
 /* ─────────────────────────────────────────────────────────────
-   COMPOSANTS DE BASE & DESIGN SYSTEM
+   Composants de base
 ───────────────────────────────────────────────────────────── */
 
 function BrandLogo({ size = "default" }) {
   const isLarge = size === "large";
   return (
     <View style={styles.brandContainer}>
-      <View style={[styles.brandLogoBox, isLarge && { width: 56, height: 56, borderRadius: 16 }]}>
+      <View style={[styles.brandLogoBox, isLarge && { width: 56, height: 56, borderRadius: 18 }]}>
         <Image
           source={logoImage}
           style={[styles.brandLogoImage, isLarge && { width: 50, height: 50 }]}
           resizeMode="contain"
         />
       </View>
-      <View>
-        <Text style={[styles.brandText, isLarge && { fontSize: 24 }]}>Solid'Aid</Text>
-        <Text style={styles.brandTagline}>Solidarité · Orientation · Entraide</Text>
-      </View>
+      <Text style={[styles.brandText, isLarge && { fontSize: 26 }]}>
+        Solid<Text style={{ color: colors.clay }}>'</Text>Aid
+      </Text>
     </View>
   );
 }
 
-function PrimaryButton({ title, onPress, variant = "primary", disabled = false, icon, style }) {
+function PrimaryButton({ title, onPress, variant = "primary", disabled = false, icon, arrow = false, style }) {
   const isSecondary = variant === "secondary";
   const isWhite = variant === "white";
   const isDanger = variant === "danger";
+  const isClay = variant === "clay";
+  const tint = isWhite ? colors.primaryDark : "#FFFFFF";
 
   return (
     <Pressable
       disabled={disabled}
       onPress={onPress}
-      style={[
+      style={({ pressed }) => [
         styles.primaryButton,
         isSecondary && styles.buttonSecondary,
         isWhite && styles.buttonWhite,
         isDanger && styles.buttonDanger,
-        disabled && { opacity: 0.6 },
+        isClay && styles.buttonClay,
+        pressed && !disabled && { transform: [{ translateY: 1 }], opacity: 0.92 },
+        disabled && { opacity: 0.55 },
         style
       ]}
     >
       <View style={styles.buttonContent}>
-        {icon && (
-          <Ionicons
-            name={icon}
-            size={18}
-            color={isWhite ? colors.primary : isSecondary ? colors.primary : "#FFFFFF"}
-          />
-        )}
-        <Text
-          style={[
-            styles.primaryButtonText,
-            (isSecondary || isWhite) && styles.buttonTextSecondary,
-            isDanger && { color: "#FFFFFF" }
-          ]}
-        >
-          {title}
-        </Text>
-        <Ionicons
-          name="chevron-forward"
-          size={16}
-          color={isWhite ? colors.primary : isSecondary ? colors.primary : "#FFFFFF"}
-        />
+        {icon ? <Ionicons name={icon} size={18} color={tint} /> : null}
+        <Text style={[styles.primaryButtonText, isWhite && styles.buttonTextSecondary]}>{title}</Text>
+        {arrow ? <Ionicons name="arrow-forward" size={17} color={tint} /> : null}
       </View>
     </Pressable>
   );
@@ -301,6 +331,8 @@ function InputField({
           secureTextEntry={isSecure}
           multiline={multiline}
           keyboardType={keyboardType}
+          autoCapitalize={keyboardType === "email-address" || secureTextEntry ? "none" : "sentences"}
+          autoCorrect={keyboardType !== "email-address" && !secureTextEntry}
           returnKeyType={returnKeyType}
           onSubmitEditing={onSubmitEditing}
           onFocus={(e) => {
@@ -365,7 +397,7 @@ function ImageLightboxModal({ visible, image, close }) {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   CARTE INTERACTIVE (LEAFLET / OPENSTREETMAP)
+   Cartes : Leaflet sur le web, Google Maps sur mobile
 ───────────────────────────────────────────────────────────── */
 
 function ReportsMap({ reports = [], height = 340, isFull = false, onSelectReport }) {
@@ -407,14 +439,14 @@ function ReportsMap({ reports = [], height = 340, isFull = false, onSelectReport
       cursor: pointer; transition: transform 0.15s ease;
     }
     .custom-pin:hover { transform: rotate(-45deg) scale(1.15); }
-    .custom-pin span { transform: rotate(45deg); color: white; font-size: 16px; }
+    .custom-pin span { width: 10px; height: 10px; border-radius: 50%; background: white; }
     .leaflet-popup-content-wrapper { border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.18); padding: 4px; }
     .leaflet-popup-content { margin: 12px 14px; font-size: 13px; line-height: 1.4; color: #1e293b; }
     .popup-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-    .popup-title { font-weight: 800; font-size: 14px; color: #063D2E; }
+    .popup-title { font-weight: 700; font-size: 14px; color: #0B3B2E; }
     .popup-badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 800; color: white; text-transform: uppercase; }
     .popup-meta { color: #64748b; font-size: 12px; margin: 4px 0; }
-    .popup-needs { margin-top: 6px; padding: 4px 8px; background: #e8f6f1; border-radius: 8px; color: #0f7d63; font-weight: 700; font-size: 11px; }
+    .popup-needs { margin-top: 6px; padding: 4px 8px; background: #e4f1ea; border-radius: 8px; color: #0f7d63; font-weight: 700; font-size: 11px; }
     .popup-btn { display: inline-block; margin-top: 10px; background: #0f7d63; color: white; text-decoration: none; padding: 7px 12px; border-radius: 9px; font-size: 12px; font-weight: 700; text-align: center; }
   </style>
 </head>
@@ -430,14 +462,14 @@ function ReportsMap({ reports = [], height = 340, isFull = false, onSelectReport
       attribution: '© OpenStreetMap'
     }).addTo(map);
 
-    const colors = { red: '#DC2626', yellow: '#F59E0B', green: '#0F7D63' };
+    const colors = { red: '#C63D2F', yellow: '#DB9417', green: '#0F7D63' };
     const bounds = [];
 
     reports.forEach(r => {
       const bg = colors[r.urgency] || colors.yellow;
       const icon = L.divIcon({
         className: '',
-        html: '<div class="custom-pin" style="background:' + bg + ';"><span>' + (r.type === 'group' ? '👥' : '👤') + '</span></div>',
+        html: '<div class="custom-pin" style="background:' + bg + ';"><span></span></div>',
         iconSize: [36, 36],
         iconAnchor: [18, 36],
         popupAnchor: [0, -36]
@@ -448,15 +480,15 @@ function ReportsMap({ reports = [], height = 340, isFull = false, onSelectReport
       const gmapsUrl = 'https://www.google.com/maps/dir/?api=1&destination=' + Number(r.lat) + ',' + Number(r.lng);
       marker.bindPopup(
         '<div class="popup-header">' +
-          '<span class="popup-title">' + (r.type === 'group' ? '👥 Groupe' : '👤 Personne seule') + '</span>' +
+          '<span class="popup-title">' + (r.type === 'group' ? 'Groupe' : 'Personne seule') + '</span>' +
           '<span class="popup-badge" style="background:' + bg + ';">' + (r.urgency === 'red' ? 'Critique' : r.urgency === 'yellow' ? 'Important' : 'Stable') + '</span>' +
         '</div>' +
         (r.imageUrl ? '<div style="margin:8px 0;border-radius:10px;overflow:hidden;height:120px;"><img src="' + esc(r.imageUrl) + '" style="width:100%;height:100%;object-fit:cover;" /></div>' : '') +
-        '<div class="popup-meta">📍 ' + esc(r.address) + '</div>' +
+        '<div class="popup-meta">' + esc(r.address) + '</div>' +
         '<div class="popup-meta">Statut : <b>' + statusLabel + '</b></div>' +
         (r.comment ? '<div style="margin:4px 0;color:#334155;font-style:italic;">« ' + esc(r.comment) + ' »</div>' : '') +
         (r.needs ? '<div class="popup-needs">Besoins : ' + esc(r.needs) + '</div>' : '') +
-        '<a href="' + gmapsUrl + '" target="_blank" rel="noopener noreferrer" class="popup-btn">🧭 Ouvrir Itinéraire GPS</a>'
+        '<a href="' + gmapsUrl + '" target="_blank" rel="noopener noreferrer" class="popup-btn">Itinéraire</a>'
       );
     });
 
@@ -493,26 +525,198 @@ function ReportsMap({ reports = [], height = 340, isFull = false, onSelectReport
     );
   }
 
-  // Fallback mobile natif avec bouton d'ouverture Waze / Google Maps
-  const firstCoords = reports.find((r) => r.location?.coordinates?.length === 2)?.location.coordinates;
-  const mapsUrl = firstCoords
-    ? Platform.select({
-        android: `geo:${firstCoords[1]},${firstCoords[0]}?q=${firstCoords[1]},${firstCoords[0]}(Signalements+SolidAid)`,
-        default: `https://www.google.com/maps/search/?api=1&query=${firstCoords[1]},${firstCoords[0]}`
-      })
-    : "https://www.google.com/maps";
+  return (
+    <NativeReportsMap
+      reports={reports}
+      style={isFullMap ? { flex: 1, width: "100%", borderRadius: 0, borderWidth: 0 } : { height, width: "100%" }}
+      onSelectReport={onSelectReport}
+    />
+  );
+}
+
+function openDirections(lat, lng) {
+  const url = Platform.select({
+    android: `google.navigation:q=${lat},${lng}`,
+    ios: `https://maps.apple.com/?daddr=${lat},${lng}`,
+    default: `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+  });
+  Linking.openURL(url).catch(() =>
+    Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`)
+  );
+}
+
+// Carte des signalements : Google Maps sur Android, Plans (Apple) sur iPhone.
+function NativeReportsMap({ reports, style, onSelectReport }) {
+  const mapRef = useRef(null);
+  const points = reports.filter((r) => r.location?.coordinates?.length === 2);
+  const pointsKey = points.map((r) => r._id).join(",");
+
+  const fitAll = useCallback(() => {
+    if (!mapRef.current || points.length === 0) return;
+    if (points.length === 1) {
+      const [lng, lat] = points[0].location.coordinates;
+      mapRef.current.animateToRegion({ latitude: lat, longitude: lng, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 400);
+      return;
+    }
+    mapRef.current.fitToCoordinates(
+      points.map((r) => ({ latitude: r.location.coordinates[1], longitude: r.location.coordinates[0] })),
+      { edgePadding: { top: 60, right: 60, bottom: 60, left: 60 }, animated: true }
+    );
+  }, [pointsKey]);
+
+  useEffect(() => {
+    const t = setTimeout(fitAll, 300);
+    return () => clearTimeout(t);
+  }, [fitAll]);
+
+  if (!mapsAvailable) return null;
 
   return (
-    <View style={[styles.mapNativeCard, isFullMap ? { flex: 1, width: "100%", borderRadius: 0 } : { height }]}>
-      <Ionicons name="map" size={44} color={colors.primary} />
-      <Text style={styles.cardTitle}>Carte du secteur ({reports.length} signalements)</Text>
-      <Text style={styles.bodyMuted}>Points géolocalisés en temps réel sur Paris & IDF</Text>
-      <PrimaryButton
-        title="Ouvrir dans Google Maps"
-        icon="navigate-outline"
-        variant="white"
-        onPress={() => Linking.openURL(mapsUrl)}
-      />
+    <View style={[styles.mapContainer, style]}>
+      <MapView
+        ref={mapRef}
+        provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
+        style={StyleSheet.absoluteFill}
+        initialRegion={PARIS_REGION}
+        showsUserLocation
+        showsMyLocationButton={false}
+        toolbarEnabled={false}
+        onMapReady={fitAll}
+      >
+        {points.map((r) => {
+          const [lng, lat] = r.location.coordinates;
+          const tint = urgencyColors[r.urgency] || urgencyColors.yellow;
+          return (
+            <Marker
+              key={r._id}
+              coordinate={{ latitude: lat, longitude: lng }}
+              pinColor={tint}
+              onPress={() => onSelectReport?.(r)}
+            >
+              {/* Avec une fiche de sélection (écran Carte), pas de bulle : la fiche suffit. */}
+              {onSelectReport ? null : (
+              <Callout tooltip={false} onPress={() => openDirections(lat, lng)}>
+                <View style={styles.calloutBox}>
+                  <Text style={styles.calloutTitle}>
+                    {r.type === "group" ? "Groupe" : "Personne seule"}
+                    <Text style={{ color: tint }}>  ·  {urgencyLabels[r.urgency] || "Important"}</Text>
+                  </Text>
+                  <Text style={styles.calloutText} numberOfLines={2}>{r.addressHint || "Position GPS"}</Text>
+                  {r.needs?.length ? (
+                    <Text style={styles.calloutText} numberOfLines={1}>
+                      {r.needs.map((n) => labels[n] || n).join(", ")}
+                    </Text>
+                  ) : null}
+                  <Text style={styles.calloutLink}>Toucher pour l'itinéraire</Text>
+                </View>
+              </Callout>
+              )}
+            </Marker>
+          );
+        })}
+      </MapView>
+
+      {points.length === 0 ? (
+        <View style={styles.mapEmptyBadge} pointerEvents="none">
+          <Text style={styles.mapEmptyText}>Aucun signalement géolocalisé pour l'instant</Text>
+        </View>
+      ) : (
+        <Pressable onPress={fitAll} style={styles.mapFab} hitSlop={6}>
+          <Ionicons name="scan-outline" size={20} color={colors.primaryDark} />
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+// Sélecteur de position : on touche la carte ou on déplace l'épingle.
+function LocationPicker({ coords, onChange, radiusKm, height = 220, hint }) {
+  const mapRef = useRef(null);
+  const lastPicked = useRef("");
+  const [locating, setLocating] = useState(false);
+  const [lng, lat] = coords || initialCoords;
+  const delta = radiusKm ? Math.max(0.02, radiusKm / 40) : 0.012;
+
+  // Position changée depuis l'extérieur (adresse saisie, profil rouvert) : on recadre la carte dessus.
+  useEffect(() => {
+    if (lastPicked.current === `${lng},${lat}`) return;
+    mapRef.current?.animateToRegion({ latitude: lat, longitude: lng, latitudeDelta: delta, longitudeDelta: delta }, 350);
+  }, [lat, lng]);
+
+  const moveTo = async (latitude, longitude, animate = true) => {
+    lastPicked.current = `${longitude},${latitude}`;
+    if (animate) {
+      mapRef.current?.animateToRegion({ latitude, longitude, latitudeDelta: delta, longitudeDelta: delta }, 350);
+    }
+    // L'épingle bouge tout de suite, l'adresse suit quand le géocodage répond.
+    onChange({ coordinates: [longitude, latitude], address: "" });
+    const address = await reverseGeocode(latitude, longitude);
+    if (address) onChange({ coordinates: [longitude, latitude], address });
+  };
+
+  const useMyPosition = async () => {
+    setLocating(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== "granted") {
+        Alert.alert("Position non autorisée", "Touchez la carte pour placer le point, ou saisissez l'adresse à la main.");
+        return;
+      }
+      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      await moveTo(loc.coords.latitude, loc.coords.longitude);
+    } catch {
+      Alert.alert("GPS indisponible", "Impossible de récupérer votre position. Touchez la carte pour placer le point.");
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  if (!mapsAvailable) {
+    return (
+      <Pressable onPress={useMyPosition} style={styles.gpsSelectButton}>
+        <View style={styles.gpsIconCircle}>
+          <Ionicons name="locate" size={18} color="#FFFFFF" />
+        </View>
+        <Text style={styles.gpsSelectText}>{locating ? "Recherche de la position…" : "Utiliser ma position actuelle"}</Text>
+      </Pressable>
+    );
+  }
+
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={[styles.mapContainer, { height }]}>
+        <MapView
+          ref={mapRef}
+          provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
+          style={StyleSheet.absoluteFill}
+          initialRegion={{ latitude: lat, longitude: lng, latitudeDelta: 0.04, longitudeDelta: 0.04 }}
+          onPress={(e) => moveTo(e.nativeEvent.coordinate.latitude, e.nativeEvent.coordinate.longitude, false)}
+          showsUserLocation
+          showsMyLocationButton={false}
+          toolbarEnabled={false}
+        >
+          <Marker
+            coordinate={{ latitude: lat, longitude: lng }}
+            draggable
+            pinColor={colors.clay}
+            onDragEnd={(e) => moveTo(e.nativeEvent.coordinate.latitude, e.nativeEvent.coordinate.longitude, false)}
+          />
+          {radiusKm ? (
+            <Circle
+              center={{ latitude: lat, longitude: lng }}
+              radius={radiusKm * 1000}
+              strokeColor="rgba(15,125,99,0.7)"
+              fillColor="rgba(15,125,99,0.12)"
+              strokeWidth={2}
+            />
+          ) : null}
+        </MapView>
+        <Pressable onPress={useMyPosition} style={styles.mapLocateChip}>
+          <Ionicons name={locating ? "hourglass-outline" : "locate"} size={16} color={colors.primaryDark} />
+          <Text style={styles.mapLocateChipText}>{locating ? "Recherche…" : "Ma position"}</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.mapHint}>{hint || "Touchez la carte ou faites glisser l'épingle pour ajuster."}</Text>
     </View>
   );
 }
@@ -526,22 +730,42 @@ export default function App() {
   const isLargeScreen = width > 720;
   const [session, setSession] = useState(null);
   const [ready, setReady] = useState(false);
+  const [fontsLoaded, fontError] = useFonts({
+    Fraunces_600SemiBold,
+    Fraunces_700Bold,
+    Fraunces_600SemiBold_Italic
+  });
 
   useEffect(() => {
     (async () => {
+      warmUpServer();
       const token = await tokenStore.get().catch(() => null);
       const rawUser = await AsyncStorage.getItem("sos-link-user");
-      if (token && rawUser) {
-        try {
-          const { data } = await api.get("/auth/me");
-          setSession({ token, user: data.user });
-          await AsyncStorage.setItem("sos-link-user", JSON.stringify(data.user));
-        } catch {
+      let cachedUser = null;
+      try {
+        cachedUser = rawUser ? JSON.parse(rawUser) : null;
+      } catch {}
+
+      if (!token || !cachedUser) {
+        setReady(true);
+        return;
+      }
+      // Session mémorisée affichée tout de suite ; le serveur la confirme en arrière-plan.
+      setSession({ token, user: cachedUser });
+      setReady(true);
+      try {
+        const { data } = await api.get("/auth/me");
+        setSession({ token, user: data.user });
+        await AsyncStorage.setItem("sos-link-user", JSON.stringify(data.user));
+      } catch (e) {
+        const status = e.response?.status;
+        if (status === 401 || status === 403) {
           await tokenStore.clear().catch(() => {});
           await AsyncStorage.removeItem("sos-link-user");
+          setSession(null);
+          if (status === 403) Alert.alert("Accès impossible", errorMessage(e));
         }
       }
-      setReady(true);
     })();
   }, []);
 
@@ -562,11 +786,10 @@ export default function App() {
     setSession(null);
   };
 
-  if (!ready) {
+  if (!ready || (!fontsLoaded && !fontError)) {
     return (
       <SafeAreaView style={styles.loadingScreen}>
-        <BrandLogo size="large" />
-        <Text style={styles.loadingText}>Chargement de Solid'Aid…</Text>
+        <Image source={logoImage} style={{ width: 72, height: 72 }} resizeMode="contain" />
       </SafeAreaView>
     );
   }
@@ -591,13 +814,16 @@ export default function App() {
 
 function PublicApp({ login }) {
   const [screen, setScreen] = useState("landing");
+  const [authIntent, setAuthIntent] = useState({ mode: "login", role: "citizen" });
   const [quickReportOpen, setQuickReportOpen] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
 
   useEffect(() => {
     const handleBack = () => {
-      if (privacyOpen) {
+      if (privacyOpen || termsOpen) {
         setPrivacyOpen(false);
+        setTermsOpen(false);
         return true;
       }
       if (quickReportOpen) {
@@ -612,154 +838,151 @@ function PublicApp({ login }) {
     };
     const sub = BackHandler.addEventListener("hardwareBackPress", handleBack);
     return () => sub.remove();
-  }, [screen, quickReportOpen, privacyOpen]);
+  }, [screen, quickReportOpen, privacyOpen, termsOpen]);
+
+  const goAuth = (mode = "login", role = "citizen") => {
+    setAuthIntent({ mode, role });
+    setScreen("auth");
+  };
 
   return (
     <View style={styles.flex}>
       {screen === "auth" ? (
-        <AuthScreen login={login} back={() => setScreen("landing")} />
+        <AuthScreen
+          key={`${authIntent.mode}-${authIntent.role}`}
+          login={login}
+          back={() => setScreen("landing")}
+          initialMode={authIntent.mode}
+          initialRole={authIntent.role}
+        />
       ) : (
         <LandingScreen
-          goAuth={() => setScreen("auth")}
+          goAuth={goAuth}
           openQuickReport={() => setQuickReportOpen(true)}
           openPrivacy={() => setPrivacyOpen(true)}
+          openTerms={() => setTermsOpen(true)}
         />
       )}
       <QuickReportModal visible={quickReportOpen} close={() => setQuickReportOpen(false)} />
       <PrivacyModal visible={privacyOpen} close={() => setPrivacyOpen(false)} />
+      <TermsModal visible={termsOpen} close={() => setTermsOpen(false)} />
     </View>
   );
 }
 
-function LandingScreen({ goAuth, openQuickReport, openPrivacy }) {
-  const [posts, setPosts] = useState([]);
+function LandingScreen({ goAuth, openQuickReport, openPrivacy, openTerms }) {
+  const { height } = useWindowDimensions();
+  const heroHeight = Math.max(280, Math.round(height * 0.42));
 
-  useEffect(() => {
-    api.get("/blog").then(({ data }) => setPosts(data)).catch(() => {});
-  }, []);
+  const tiles = [
+    { icon: "megaphone-outline", label: "Signaler", onPress: openQuickReport },
+    { icon: "restaurant-outline", label: "Donner", onPress: () => goAuth("register", "restaurant") },
+    { icon: "people-outline", label: "S'associer", onPress: () => goAuth("register", "association") }
+  ];
 
   return (
-    <ScrollView contentContainerStyle={styles.scrollPage} showsVerticalScrollIndicator={false}>
-      {/* Top Header */}
-      <View style={styles.headerRow}>
-        <BrandLogo />
-        <Pressable style={styles.bellButton} onPress={openPrivacy}>
-          <Ionicons name="notifications-outline" size={22} color={colors.primaryDark} />
+    <ScrollView
+      style={{ backgroundColor: colors.primaryDark }}
+      contentContainerStyle={{ flexGrow: 1 }}
+      showsVerticalScrollIndicator={false}
+      bounces={false}
+    >
+      <ImageBackground source={photoParis} style={{ height: heroHeight, width: "100%" }} resizeMode="cover">
+        <View style={styles.heroTopBar}>
+          <View style={styles.brandPill}>
+            <Image source={logoImage} style={{ width: 26, height: 26 }} resizeMode="contain" />
+            <Text style={styles.brandPillText}>Solid'Aid</Text>
+          </View>
+          <Pressable onPress={() => goAuth("login")} style={styles.loginPill} hitSlop={8}>
+            <Text style={styles.loginPillText}>Se connecter</Text>
+          </Pressable>
+        </View>
+      </ImageBackground>
+
+      <View style={styles.heroSheet}>
+        <View style={styles.heroSheetGlow} />
+        <View>
+          <Text style={styles.heroTitle}>Solidarité{"\n"}en action</Text>
+          <View style={styles.heroSwoosh} />
+          <View style={styles.heroSparks} pointerEvents="none">
+            <View style={[styles.heroSpark, { transform: [{ rotate: "-35deg" }], top: 0 }]} />
+            <View style={[styles.heroSpark, { transform: [{ rotate: "0deg" }], top: 14, left: 6 }]} />
+            <View style={[styles.heroSpark, { transform: [{ rotate: "35deg" }], top: 28 }]} />
+          </View>
+        </View>
+
+        <Text style={styles.heroText}>
+          Signalez une situation, partagez des invendus alimentaires et connectez l'aide à ceux qui en ont besoin en Île-de-France.
+        </Text>
+
+        <View style={styles.heroTiles}>
+          {tiles.map((t) => (
+            <Pressable
+              key={t.label}
+              onPress={t.onPress}
+              style={({ pressed }) => [styles.heroTile, pressed && { backgroundColor: "rgba(255,255,255,0.16)" }]}
+            >
+              <Ionicons name={t.icon} size={28} color="#FFFFFF" />
+              <Text style={styles.heroTileText}>{t.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Pressable
+          onPress={() => goAuth("register", "citizen")}
+          style={({ pressed }) => [styles.startBtn, pressed && { opacity: 0.9 }]}
+        >
+          <Text style={styles.startBtnText}>Commencer</Text>
+          <Ionicons name="arrow-forward" size={22} color={colors.primaryDark} style={styles.startBtnArrow} />
         </Pressable>
-      </View>
 
-      {/* Hero Visual Card */}
-      <View style={styles.heroCard}>
-        <Image source={heroImage} style={styles.heroImageVisual} />
-        <View style={styles.heroOverlay}>
-          <Text style={styles.heroMainTitle}>Signaler, orienter et agir ensemble.</Text>
-          <Text style={styles.heroMainSubtitle}>
-            Une plateforme qui relie citoyens, associations et commerçants solidaires.
-          </Text>
-        </View>
-      </View>
+        <Text style={styles.heroLoginLine}>
+          Vous avez déjà un compte ?{"  "}
+          <Text style={styles.heroLoginLink} onPress={() => goAuth("login")}>Se connecter</Text>
+        </Text>
 
-      {/* Main Action CTAs (Style Screen 1 du mockup) */}
-      <View style={styles.ctaGroup}>
-        <PrimaryButton
-          title="Signalement rapide"
-          icon="megaphone"
-          onPress={openQuickReport}
-        />
-        <PrimaryButton
-          title="Connexion / Inscription"
-          icon="person"
-          variant="white"
-          onPress={goAuth}
-        />
-      </View>
-
-      {/* 4 Feature Cards (Pastel Highlights) */}
-      <View style={styles.featureGrid}>
-        <View style={[styles.featureCard, { backgroundColor: "#E8F6F1" }]}>
-          <View style={[styles.featureIconCircle, { backgroundColor: "#0F7D63" }]}>
-            <Ionicons name="people" size={20} color="#FFFFFF" />
-          </View>
-          <Text style={styles.featureCardTitle}>Associations</Text>
-          <Text style={styles.featureCardText}>près de vous</Text>
-        </View>
-
-        <View style={[styles.featureCard, { backgroundColor: "#EFF6FF" }]}>
-          <View style={[styles.featureIconCircle, { backgroundColor: "#3B82F6" }]}>
-            <Ionicons name="location" size={20} color="#FFFFFF" />
-          </View>
-          <Text style={styles.featureCardTitle}>Carte</Text>
-          <Text style={styles.featureCardText}>de votre zone</Text>
-        </View>
-
-        <View style={[styles.featureCard, { backgroundColor: "#FEF2F2" }]}>
-          <View style={[styles.featureIconCircle, { backgroundColor: "#EF4444" }]}>
-            <Ionicons name="heart" size={20} color="#FFFFFF" />
-          </View>
-          <Text style={styles.featureCardTitle}>Soutien</Text>
-          <Text style={styles.featureCardText}>et orientation</Text>
-        </View>
-
-        <View style={[styles.featureCard, { backgroundColor: "#F5F3FF" }]}>
-          <View style={[styles.featureIconCircle, { backgroundColor: "#8B5CF6" }]}>
-            <Ionicons name="chatbubbles" size={20} color="#FFFFFF" />
-          </View>
-          <Text style={styles.featureCardTitle}>Suivi</Text>
-          <Text style={styles.featureCardText}>du signalement</Text>
-        </View>
-      </View>
-
-      {/* Solidarité Banner */}
-      <View style={styles.bannerCard}>
-        <View style={styles.bannerIconBox}>
-          <Ionicons name="school" size={22} color={colors.primary} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.bannerTitle}>Solidarité & Entraide</Text>
-          <Text style={styles.bannerText}>Coordination citoyenne active en Île-de-France.</Text>
-        </View>
-        <Ionicons name="chevron-forward" size={18} color={colors.primary} />
-      </View>
-
-      {/* Actualités */}
-      {posts.length > 0 && (
-        <View style={styles.sectionContainer}>
-          <Text style={styles.sectionHeaderTitle}>Actualités solidaires</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -20, paddingHorizontal: 20 }}>
-            {posts.map((p) => (
-              <View key={p._id} style={styles.newsCard}>
-                {p.imageUrl ? (
-                  <Image source={{ uri: p.imageUrl }} style={styles.newsImage} />
-                ) : (
-                  <View style={[styles.newsImage, { backgroundColor: colors.mintSoft, justifyContent: "center", alignItems: "center" }]}>
-                    <Ionicons name="newspaper-outline" size={28} color={colors.primary} />
-                  </View>
-                )}
-                <View style={{ padding: 12 }}>
-                  <Text style={styles.newsCardTitle} numberOfLines={2}>{p.title}</Text>
-                  <Text style={styles.newsCardSummary} numberOfLines={2}>{p.summary}</Text>
-                </View>
-              </View>
+        <View style={styles.heroSos}>
+          <Text style={styles.heroSosTitle}>Danger immédiat ? Appelez directement</Text>
+          <View style={styles.heroSosRow}>
+            {[
+              ["15", "SAMU"],
+              ["115", "Samu social"],
+              ["112", "Urgences"]
+            ].map(([num, label]) => (
+              <Pressable key={num} onPress={() => Linking.openURL(`tel:${num}`)} style={styles.heroSosBtn}>
+                <Text style={styles.heroSosNum}>{num}</Text>
+                <Text style={styles.heroSosLabel}>{label}</Text>
+              </Pressable>
             ))}
-          </ScrollView>
+          </View>
         </View>
-      )}
 
-      {/* RGPD Footer */}
-      <Pressable onPress={openPrivacy} style={styles.legalFooterLink}>
-        <Ionicons name="shield-checkmark" size={15} color={colors.primary} />
-        <Text style={styles.legalFooterText}>Politique de Confidentialité (Google Play & RGPD)</Text>
-      </Pressable>
+        <View style={styles.heroFooter}>
+          <View style={styles.footerLinks}>
+            <Pressable onPress={openPrivacy} hitSlop={8}>
+              <Text style={styles.heroFooterLink}>Confidentialité</Text>
+            </Pressable>
+            <Pressable onPress={openTerms} hitSlop={8}>
+              <Text style={styles.heroFooterLink}>Conditions d'utilisation</Text>
+            </Pressable>
+            <Pressable onPress={() => Linking.openURL(`mailto:${CONTACT_EMAIL}`)} hitSlop={8}>
+              <Text style={styles.heroFooterLink}>Contact</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.heroFooterMuted}>Solid'Aid · édité par DYNESIS TECH</Text>
+        </View>
+      </View>
     </ScrollView>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────
-   MODAL SIGNALEMENT RAPIDE (MATCH SCREEN 2 DU MOCKUP)
+   Signalement rapide (avec ou sans compte)
 ───────────────────────────────────────────────────────────── */
 
-function QuickReportModal({ visible, close }) {
+function QuickReportModal({ visible, close, user, onSent }) {
   const [step, setStep] = useState(1);
+  const [termsOpen, setTermsOpen] = useState(false);
   const [category, setCategory] = useState("social");
   const [urgency, setUrgency] = useState("yellow");
   const [comment, setComment] = useState("");
@@ -784,28 +1007,23 @@ function QuickReportModal({ visible, close }) {
     return () => sub.remove();
   }, [visible, step, close]);
 
+  // `needs` doit rester dans la liste acceptée par le serveur (Report.needs).
+  // "other" = besoin non précisé : toutes les associations du secteur sont prévenues.
   const categories = [
-    { id: "social", label: "Problème social", icon: "warning", color: "#F59E0B" },
-    { id: "food", label: "Faim / Alimentation", icon: "restaurant", color: "#10B981" },
-    { id: "shelter", label: "Hébergement", icon: "home", color: "#3B82F6" },
-    { id: "health", label: "Urgence médicale", icon: "medkit", color: "#EF4444" },
-    { id: "individual", label: "Personne seule", icon: "person", color: "#8B5CF6" },
-    { id: "other", label: "Autre", icon: "ellipsis-horizontal", color: "#64748B" }
+    { id: "social", label: "Problème social", icon: "warning", color: colors.alert, needs: ["shelter"] },
+    { id: "food", label: "Faim / Alimentation", icon: "restaurant", color: colors.success, needs: ["food"] },
+    { id: "shelter", label: "Hébergement", icon: "home", color: colors.info, needs: ["shelter"] },
+    { id: "health", label: "Urgence médicale", icon: "medkit", color: colors.danger, needs: ["health"] },
+    { id: "individual", label: "Personne seule", icon: "person", color: "#7A5BA8", needs: ["other"] },
+    { id: "other", label: "Autre", icon: "ellipsis-horizontal", color: colors.textMuted, needs: ["other"] }
   ];
 
-  const locate = async () => {
-    try {
-      const p = await Location.requestForegroundPermissionsAsync();
-      if (p.status !== "granted") {
-        return Alert.alert("Localisation", "Veuillez saisir l'adresse manuellement.");
-      }
-      const loc = await Location.getCurrentPositionAsync({});
-      setCoords([loc.coords.longitude, loc.coords.latitude]);
-      setAddressHint("Position GPS détectée");
-      Alert.alert("Succès", "Votre position actuelle a été enregistrée.");
-    } catch {
-      Alert.alert("GPS", "Position temporaire définie.");
-    }
+  const [pinned, setPinned] = useState(false);
+
+  const onPickLocation = ({ coordinates, address }) => {
+    setCoords(coordinates);
+    setPinned(true);
+    if (address) setAddressHint(address);
   };
 
   const takePhoto = async () => {
@@ -847,19 +1065,49 @@ function QuickReportModal({ visible, close }) {
   const submit = async () => {
     setBusy(true);
     try {
-      await api.post("/reports/quick", {
-        coordinates: coords,
+      // Pas de point sur la carte : on retrouve la position à partir de l'adresse saisie.
+      let finalCoords = coords;
+      if (!pinned) {
+        const found = await geocodeAddress(addressHint);
+        if (found) {
+          finalCoords = found;
+        } else if (mapsAvailable) {
+          // Sans position fiable, le signalement partirait au mauvais endroit : on s'arrête.
+          setStep(2);
+          Alert.alert("Adresse introuvable", "Touchez la carte à l'endroit exact pour que l'association sache où aller.");
+          return;
+        }
+      }
+      const body = {
+        coordinates: finalCoords,
         addressHint: addressHint.trim() || undefined,
         comment: comment.trim() || undefined,
         imageUrl: imageData || undefined,
         urgency,
-        needs: [category === "social" ? "shelter" : category]
-      });
-      Alert.alert("Signalement transmis", "Les associations locales de votre zone ont été alertées.");
+        needs: (categories.find((c) => c.id === category) || categories[0]).needs
+      };
+      // Citoyen ou admin connecté : signalement rattaché au compte (visible dans « Mes signalements »).
+      // Visiteur, association ou commerce : signalement anonyme.
+      const linkedToAccount = user && ["citizen", "admin"].includes(user.role);
+      const { data } = linkedToAccount
+        ? await api.post("/reports", { ...body, type: "individual" })
+        : await api.post("/reports/quick", body);
+      if (data?.assignedAssociations > 0) {
+        Alert.alert("Merci, c'est envoyé", "Les associations du secteur ont reçu votre signalement.");
+      } else {
+        Alert.alert(
+          "Signalement enregistré",
+          "Aucune association ne couvre encore cet endroit. Votre signalement reste visible par l'équipe Solid'Aid."
+        );
+      }
+      onSent?.();
       close();
       setStep(1);
       setComment("");
       setImageData("");
+      setAddressHint("");
+      setCoords(initialCoords);
+      setPinned(false);
     } catch (e) {
       Alert.alert("Erreur", errorMessage(e));
     } finally {
@@ -881,7 +1129,7 @@ function QuickReportModal({ visible, close }) {
             </Pressable>
             <View style={{ flex: 1 }}>
               <Text style={styles.modalHeaderTitle}>Signalement rapide</Text>
-              <Text style={styles.modalHeaderSubtitle}>Décrivez la situation pour alerter les équipes locales.</Text>
+              <Text style={styles.modalHeaderSubtitle}>Trois étapes, moins d'une minute.</Text>
             </View>
           </View>
 
@@ -909,7 +1157,7 @@ function QuickReportModal({ visible, close }) {
           >
           {step === 1 && (
             <View style={{ gap: 16 }}>
-              <Text style={styles.formSectionLabel}>Type de signalement</Text>
+              <Text style={styles.formSectionLabel}>Que se passe-t-il ?</Text>
               <View style={styles.categoryGrid}>
                 {categories.map((c) => {
                   const isSelected = category === c.id;
@@ -931,7 +1179,7 @@ function QuickReportModal({ visible, close }) {
                 })}
               </View>
 
-              <Text style={styles.formSectionLabel}>Niveau d'urgence</Text>
+              <Text style={styles.formSectionLabel}>C'est urgent ?</Text>
               <View style={styles.urgencyRow}>
                 {[
                   { id: "green", label: "Stable", desc: "Pas de danger direct", color: colors.success },
@@ -974,38 +1222,35 @@ function QuickReportModal({ visible, close }) {
                 </View>
               )}
 
-              <PrimaryButton title="Suivant" onPress={() => setStep(2)} />
+              <PrimaryButton title="Suivant" arrow onPress={() => setStep(2)} />
             </View>
           )}
 
           {step === 2 && (
             <View style={{ gap: 16 }}>
               <InputField
-                label="Description (facultative)"
+                label="Quelques mots (facultatif)"
                 value={comment}
                 onChangeText={setComment}
-                placeholder="Précisez la situation si besoin : personne seule, vêtements, couverture..."
+                placeholder="Ex. homme âgé, sans couverture, assis près de l'arrêt de bus"
                 multiline
               />
 
-              <View>
-                <Text style={styles.inputLabel}>Localisation</Text>
-                <Pressable onPress={locate} style={styles.gpsSelectButton}>
-                  <View style={styles.gpsIconCircle}>
-                    <Ionicons name="location" size={20} color="#FFFFFF" />
-                  </View>
-                  <Text style={styles.gpsSelectText}>
-                    {addressHint || "Utiliser ma position actuelle"}
-                  </Text>
-                  <Ionicons name="chevron-forward" size={18} color={colors.primary} />
-                </Pressable>
+              <View style={{ gap: 6 }}>
+                <Text style={styles.inputLabel}>Où se trouve la personne ?</Text>
+                <LocationPicker
+                  coords={coords}
+                  onChange={onPickLocation}
+                  height={240}
+                  hint={pinned ? "Point placé. Vous pouvez encore le déplacer." : "Touchez la carte à l'endroit exact, ou utilisez « Ma position »."}
+                />
               </View>
 
               <InputField
-                label="Repère ou adresse manuelle (facultatif)"
+                label="Adresse ou repère"
                 value={addressHint}
                 onChangeText={setAddressHint}
-                placeholder="Ex. Métro Bonsergent, face au cinéma..."
+                placeholder="Ex. sortie du métro, devant la boulangerie"
                 icon="navigate-outline"
               />
 
@@ -1014,7 +1259,17 @@ function QuickReportModal({ visible, close }) {
                   <Text style={styles.backStepButtonText}>Retour</Text>
                 </Pressable>
                 <View style={{ flex: 1 }}>
-                  <PrimaryButton title="Suivant" onPress={() => setStep(3)} />
+                  <PrimaryButton
+                    title="Suivant"
+                    arrow
+                    onPress={() => {
+                      if (!pinned && !addressHint.trim()) {
+                        Alert.alert("Il manque l'endroit", "Placez le point sur la carte ou indiquez une adresse, pour que l'association sache où aller.");
+                        return;
+                      }
+                      setStep(3);
+                    }}
+                  />
                 </View>
               </View>
             </View>
@@ -1022,7 +1277,7 @@ function QuickReportModal({ visible, close }) {
 
           {step === 3 && (
             <View style={{ gap: 16 }}>
-              <Text style={styles.formSectionLabel}>Ajouter des médias (optionnel)</Text>
+              <Text style={styles.formSectionLabel}>Une photo ? (facultatif)</Text>
               <View style={styles.mediaButtonsRow}>
                 <Pressable onPress={takePhoto} style={styles.mediaBtn}>
                   <Ionicons name="camera-outline" size={24} color={colors.primary} />
@@ -1046,9 +1301,15 @@ function QuickReportModal({ visible, close }) {
               <View style={styles.summaryNotice}>
                 <Ionicons name="shield-checkmark" size={20} color={colors.primary} />
                 <Text style={styles.summaryNoticeText}>
-                  Votre signalement est transmis directement et confidentiellement aux associations locales habilitées.
+                  Seules les associations du secteur verront ce signalement. Évitez de photographier les visages.
                 </Text>
               </View>
+
+              <Text style={styles.legalSmallText}>
+                En envoyant, vous acceptez les{" "}
+                <Text style={styles.legalInlineLink} onPress={() => setTermsOpen(true)}>conditions d'utilisation</Text>
+                {" "}: pas d'insultes, pas de fausses alertes, pas de photos humiliantes.
+              </Text>
 
               <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
                 <Pressable onPress={() => setStep(2)} style={styles.backStepButton}>
@@ -1066,20 +1327,22 @@ function QuickReportModal({ visible, close }) {
           )}
         </ScrollView>
         </KeyboardAvoidingView>
+        <TermsModal visible={termsOpen} close={() => setTermsOpen(false)} />
       </SafeAreaView>
     </Modal>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────
-   ÉCRAN DE CONNEXION & INSCRIPTION (MATCH SCREEN 3 DU MOCKUP)
+   Connexion & inscription
 ───────────────────────────────────────────────────────────── */
 
-function AuthScreen({ login, back }) {
-  const [mode, setMode] = useState("login");
-  const [role, setRole] = useState("citizen");
+function AuthScreen({ login, back, initialMode = "login", initialRole = "citizen" }) {
+  const [mode, setMode] = useState(initialMode);
+  const [role, setRole] = useState(initialRole);
   const [busy, setBusy] = useState(false);
   const [coords, setCoords] = useState(initialCoords);
+  const [pinned, setPinned] = useState(false);
   const [form, setForm] = useState({
     firstName: "",
     lastName: "",
@@ -1093,6 +1356,7 @@ function AuthScreen({ login, back }) {
   });
   const [selectedServices, setSelectedServices] = useState(["food", "shelter"]);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
 
   const { keyboardHeight, isKeyboardVisible } = useKeyboard();
   const scrollRef = useRef(null);
@@ -1115,14 +1379,51 @@ function AuthScreen({ login, back }) {
   };
 
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  const isOrg = mode === "register" && role !== "citizen";
+
+  const onPickLocation = ({ coordinates, address }) => {
+    setCoords(coordinates);
+    setPinned(true);
+    if (address) setForm((f) => ({ ...f, address }));
+  };
+
+  // Adresse tapée à la main -> on place l'épingle dessus.
+  const placeAddressOnMap = async () => {
+    if (!form.address.trim()) {
+      Alert.alert("Adresse vide", "Saisissez d'abord l'adresse du local.");
+      return null;
+    }
+    const found = await geocodeAddress(form.address);
+    if (!found) {
+      Alert.alert(
+        "Adresse introuvable",
+        Platform.OS === "web"
+          ? "Sur la version web, utilisez « Utiliser ma position » depuis votre local."
+          : "Vérifiez l'adresse, ou touchez directement la carte à l'emplacement du local."
+      );
+      return null;
+    }
+    setCoords(found);
+    setPinned(true);
+    return found;
+  };
 
   const submit = async () => {
     Keyboard.dismiss();
     if (!form.email || !form.password) {
-      return Alert.alert("Champs requis", "Saisissez votre e-mail et mot de passe.");
+      return Alert.alert("Champs requis", "Saisissez votre e-mail et votre mot de passe.");
     }
     if (mode === "register" && (!form.firstName?.trim() || !form.lastName?.trim())) {
-      return Alert.alert("Nom et prénom requis", "Veuillez renseigner votre prénom et votre nom pour vous inscrire.");
+      return Alert.alert("Prénom et nom requis", "Indiquez votre prénom et votre nom pour créer le compte.");
+    }
+    let center = coords;
+    if (isOrg && !pinned) {
+      if (!form.address.trim()) {
+        return Alert.alert("Où êtes-vous situés ?", "Placez votre local sur la carte pour que les signalements et les dons proches vous arrivent.");
+      }
+      const found = await placeAddressOnMap();
+      if (!found) return;
+      center = found;
     }
     setBusy(true);
     try {
@@ -1141,7 +1442,9 @@ function AuthScreen({ login, back }) {
           services: role === "association" ? selectedServices : undefined,
           interventionZone:
             role === "association"
-              ? { center: { coordinates: coords }, radiusKm: Number(form.radiusKm || 5) }
+              ? { center: { coordinates: center }, radiusKm: Number(form.radiusKm || 5) }
+              : role === "restaurant"
+              ? { center: { coordinates: center }, radiusKm: 0 }
               : undefined
         };
       }
@@ -1183,11 +1486,11 @@ function AuthScreen({ login, back }) {
           <BrandLogo size="large" />
         </View>
 
-        <Text style={styles.authTitle}>{mode === "login" ? "Connexion" : "Créer un compte"}</Text>
+        <Text style={styles.authTitle}>{mode === "login" ? "Content de vous revoir" : "On fait connaissance ?"}</Text>
         <Text style={styles.authSubtitle}>
           {mode === "login"
-            ? "Accédez à votre espace Solid'Aid."
-            : "Rejoignez le réseau solidaire citoyen et associatif Solid'Aid."}
+            ? "Connectez-vous pour suivre vos signalements et votre secteur."
+            : "Deux minutes suffisent. Les associations et commerces sont vérifiés avant activation."}
         </Text>
 
         {/* Tabs Connexion / Inscription */}
@@ -1213,7 +1516,7 @@ function AuthScreen({ login, back }) {
               {[
                 ["citizen", "Citoyen", "person-outline"],
                 ["association", "Association", "people-outline"],
-                ["restaurant", "Commerce solidaire", "storefront-outline"]
+                ["restaurant", "Commerce", "storefront-outline"]
               ].map(([id, title, icon]) => (
                 <Pressable
                   key={id}
@@ -1235,7 +1538,7 @@ function AuthScreen({ login, back }) {
                 label="Prénom"
                 value={form.firstName}
                 onChangeText={set("firstName")}
-                placeholder="Ex. Noujoud"
+                placeholder="Ex. Jean"
                 icon="person-outline"
                 returnKeyType="next"
                 onFocus={() => scrollToField("firstName")}
@@ -1246,7 +1549,7 @@ function AuthScreen({ login, back }) {
                 label="Nom"
                 value={form.lastName}
                 onChangeText={set("lastName")}
-                placeholder="Ex. Hajji"
+                placeholder="Ex. Paul"
                 icon="person-outline"
                 returnKeyType="next"
                 onFocus={() => scrollToField("lastName")}
@@ -1257,10 +1560,10 @@ function AuthScreen({ login, back }) {
 
         <View onLayout={registerLayout("email")}>
           <InputField
-            label="Email ou identifiant"
+            label="E-mail"
             value={form.email}
             onChangeText={set("email")}
-            placeholder="nom@exemple.com"
+            placeholder="jean.paul@exemple.fr"
             icon="mail-outline"
             keyboardType="email-address"
             returnKeyType="next"
@@ -1289,7 +1592,7 @@ function AuthScreen({ login, back }) {
                 label="Nom de la structure"
                 value={form.organizationName}
                 onChangeText={set("organizationName")}
-                placeholder="Ex. Croix-Rouge Paris 10, Bistrot Gourmand..."
+                placeholder={role === "association" ? "Ex. Entraide Belleville" : "Ex. Boulangerie du Marché"}
                 icon="business-outline"
                 returnKeyType="next"
                 onFocus={() => scrollToField("organizationName")}
@@ -1309,21 +1612,64 @@ function AuthScreen({ login, back }) {
             </View>
             <View onLayout={registerLayout("address")}>
               <InputField
-                label="Adresse du siège / local"
+                label="Adresse du local"
                 value={form.address}
-                onChangeText={set("address")}
-                placeholder="Ex. 24 Rue d'Hauteville, 75010 Paris"
+                onChangeText={(v) => {
+                  set("address")(v);
+                  setPinned(false);
+                }}
+                placeholder="Ex. 24 rue d'Hauteville, 75010 Paris"
                 icon="location-outline"
-                returnKeyType="next"
+                returnKeyType="search"
                 onFocus={() => scrollToField("address")}
+                onSubmitEditing={placeAddressOnMap}
               />
+            </View>
+
+            <View style={{ gap: 8 }}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.inputLabel}>
+                  {role === "association" ? "Votre secteur d'intervention" : "Votre commerce sur la carte"}
+                </Text>
+                {mapsAvailable ? (
+                  <Pressable onPress={placeAddressOnMap} hitSlop={8}>
+                    <Text style={styles.seeAllLink}>Placer l'adresse</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <LocationPicker
+                coords={coords}
+                onChange={onPickLocation}
+                radiusKm={role === "association" ? Number(form.radiusKm || 5) : 0}
+                height={230}
+                hint={
+                  pinned
+                    ? role === "association"
+                      ? "Le cercle montre la zone où vous recevrez les signalements."
+                      : "C'est ici que les associations viendront récupérer vos dons."
+                    : "Touchez la carte à l'emplacement de votre local."
+                }
+              />
+              {role === "association" ? (
+                <View style={styles.radiusRow}>
+                  {["2", "5", "10", "20"].map((km) => (
+                    <Pressable
+                      key={km}
+                      onPress={() => set("radiusKm")(km)}
+                      style={[styles.radiusChip, form.radiusKm === km && styles.radiusChipActive]}
+                    >
+                      <Text style={[styles.radiusChipText, form.radiusKm === km && styles.radiusChipTextActive]}>{km} km</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
             </View>
             <View onLayout={registerLayout("phone")}>
               <InputField
                 label="Numéro de téléphone"
                 value={form.phone}
                 onChangeText={set("phone")}
-                placeholder="01..."
+                placeholder="01 23 45 67 89"
                 keyboardType="phone-pad"
                 returnKeyType="done"
                 onFocus={() => scrollToField("phone")}
@@ -1335,33 +1681,115 @@ function AuthScreen({ login, back }) {
 
         <View onLayout={registerLayout("submitBtn")}>
           <PrimaryButton
-            title={busy ? "Veuillez patienter…" : mode === "login" ? "Se connecter" : "Créer mon compte"}
+            title={busy ? "Un instant…" : mode === "login" ? "Se connecter" : "Créer mon compte"}
             disabled={busy}
             onPress={submit}
             style={{ marginTop: 12 }}
           />
         </View>
 
-        <Pressable onPress={() => setPrivacyOpen(true)} style={{ marginTop: 16, alignItems: "center" }}>
-          <Text style={styles.legalSmallLink}>En continuant, vous acceptez notre Politique de Confidentialité (RGPD)</Text>
-        </Pressable>
+        <Text style={styles.legalSmallText}>
+          {mode === "register" ? "En créant un compte, vous acceptez les " : "En vous connectant, vous acceptez les "}
+          <Text style={styles.legalInlineLink} onPress={() => setTermsOpen(true)}>conditions d'utilisation</Text>
+          {" (tolérance zéro pour les contenus abusifs) et la "}
+          <Text style={styles.legalInlineLink} onPress={() => setPrivacyOpen(true)}>politique de confidentialité</Text>.
+        </Text>
 
         <PrivacyModal visible={privacyOpen} close={() => setPrivacyOpen(false)} />
+        <TermsModal visible={termsOpen} close={() => setTermsOpen(false)} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 /* ─────────────────────────────────────────────────────────────
-   ESPACE CONNECTÉ (CITOYEN, ASSOCIATION, RESTAURANT, ADMIN)
+   Espace connecté
 ───────────────────────────────────────────────────────────── */
+
+function displayNameOf(user) {
+  return user.firstName || user.organizationName || user.email.split("@")[0];
+}
+
+function initialsOf(user) {
+  const fromName = (user.firstName?.[0] || "") + (user.lastName?.[0] || "");
+  return (fromName || user.organizationName || user.email).substring(0, 2).toUpperCase();
+}
+
+function timeAgo(value) {
+  if (!value) return "";
+  const minutes = Math.max(1, Math.round((Date.now() - new Date(value).getTime()) / 60000));
+  if (minutes < 60) return `il y a ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `il y a ${hours} h`;
+  const days = Math.round(hours / 24);
+  return days < 30 ? `il y a ${days} j` : formatDate(value);
+}
+
+function Avatar({ user, size = 46, onPress }) {
+  const inner = user.avatarUrl ? (
+    <Image source={{ uri: user.avatarUrl }} style={{ width: size, height: size, borderRadius: size / 2 }} />
+  ) : (
+    <Text style={[styles.avatarText, { fontSize: size * 0.36 }]}>{initialsOf(user)}</Text>
+  );
+  return (
+    <Pressable onPress={onPress} hitSlop={6} style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
+      {inner}
+      <View style={styles.avatarDot} />
+    </Pressable>
+  );
+}
+
+// Onglets de la barre du bas selon le rôle (le « + » central ouvre toujours un signalement).
+const TABS = {
+  citizen: {
+    left: [["home", "Accueil", "home"], ["reports", "Signalements", "list"]],
+    right: [["urgences", "Urgences", "call"], ["profile", "Profil", "person"]]
+  },
+  association: {
+    left: [["home", "Accueil", "home"], ["map", "Carte", "map"]],
+    right: [["reports", "Signalements", "list"], ["donations", "Dons", "cube"]]
+  },
+  restaurant: {
+    left: [["home", "Accueil", "home"], ["donations", "Dons", "cube"]],
+    right: [["urgences", "Urgences", "call"], ["profile", "Profil", "person"]]
+  },
+  admin: {
+    left: [["home", "Accueil", "home"], ["map", "Carte", "map"]],
+    right: [["reports", "Signalements", "list"], ["admin", "Admin", "shield"]]
+  }
+};
+
+function TabBar({ role, tab, onSelect, onCenter }) {
+  const { left, right } = TABS[role] || TABS.citizen;
+  const item = ([id, label, icon]) => {
+    const active = tab === id;
+    return (
+      <Pressable key={id} onPress={() => onSelect(id)} style={[styles.tabItem, active && styles.tabItemActive]}>
+        <Ionicons name={active ? icon : `${icon}-outline`} size={21} color={active ? "#FFFFFF" : "rgba(255,255,255,0.6)"} />
+        <Text style={[styles.tabText, active && styles.tabTextActive]} numberOfLines={1}>{label}</Text>
+      </Pressable>
+    );
+  };
+  return (
+    <View style={styles.tabBar}>
+      {left.map(item)}
+      <Pressable onPress={onCenter} style={({ pressed }) => [styles.tabCenter, pressed && { transform: [{ scale: 0.95 }] }]} accessibilityLabel="Nouveau signalement">
+        <Ionicons name="add" size={30} color="#FFFFFF" />
+      </Pressable>
+      {right.map(item)}
+    </View>
+  );
+}
 
 function PrivateApp({ session, logout, updateUser }) {
   const { user } = session;
-  const [tab, setTab] = useState(user.role === "admin" ? "admin" : "home");
+  const [tab, setTab] = useState("home");
   const [quickReportOpen, setQuickReportOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const { isKeyboardVisible } = useKeyboard();
+  // Carte des signalements : uniquement pour les associations (leurs signalements) et les admins.
+  const canSeeMap = ["association", "admin"].includes(user.role);
 
   useEffect(() => {
     const handleBack = () => {
@@ -1387,100 +1815,30 @@ function PrivateApp({ session, logout, updateUser }) {
     return <PendingScreen user={user} logout={logout} />;
   }
 
+  const selectTab = (id) => (id === "profile" ? setProfileModalOpen(true) : setTab(id));
+  const openReport = () => setQuickReportOpen(true);
+
   return (
     <View style={styles.flex}>
-      {/* Top Bar Élégante */}
-      <View style={styles.topbarModern}>
-        <BrandLogo />
-        <View style={styles.topbarRight}>
-          <Pressable onPress={() => setProfileModalOpen(true)} style={styles.userProfilePill}>
-            <View style={styles.userAvatar}>
-              {user.avatarUrl ? (
-                <Image source={{ uri: user.avatarUrl }} style={{ width: 28, height: 28, borderRadius: 14 }} />
-              ) : (
-                <Text style={styles.userAvatarText}>
-                  {((user.firstName ? user.firstName[0] : "") + (user.lastName ? user.lastName[0] : "") || user.organizationName || user.email).substring(0, 2).toUpperCase()}
-                </Text>
-              )}
-            </View>
-            <View>
-              <Text style={styles.userNamePill} numberOfLines={1}>
-                {user.firstName && user.lastName
-                  ? `${user.firstName} ${user.lastName}`
-                  : user.firstName
-                  ? user.firstName
-                  : user.organizationName || user.email.split("@")[0]}
-              </Text>
-              <Text style={styles.userRolePill}>
-                {user.role === "association" ? "Association agréée" : user.role === "restaurant" ? "Commerce" : user.role === "admin" ? "Admin" : "Citoyen"}
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-      </View>
-
-      {/* Vue centrale */}
-      <View style={styles.content}>
-        {tab === "home" && <HomeScreen user={user} goTab={setTab} openReport={() => setQuickReportOpen(true)} />}
-        {tab === "map" && (
-          user.role === "citizen" ? (
-            <HomeScreen user={user} goTab={setTab} openReport={() => setQuickReportOpen(true)} />
-          ) : (
-            <MapScreen user={user} />
-          )
+      <View style={styles.content} key={refreshKey}>
+        {tab === "home" && (
+          <HomeScreen user={user} goTab={setTab} openReport={openReport} openProfile={() => setProfileModalOpen(true)} />
         )}
-        {tab === "reports" && <ReportsScreen user={user} openNew={() => setQuickReportOpen(true)} />}
+        {tab === "map" && canSeeMap && <MapScreen />}
+        {tab === "reports" && <ReportsScreen user={user} openNew={openReport} />}
         {tab === "donations" && <DonationsScreen user={user} />}
+        {tab === "urgences" && <EmergencyScreen />}
         {tab === "admin" && <AdminScreen />}
       </View>
 
-      {/* Barre de navigation basse conforme au Mockup (masquée avec le clavier ouvert) */}
-      {!isKeyboardVisible && (
-        <View style={styles.bottomTabBar}>
-        <Pressable onPress={() => setTab("home")} style={styles.tabBarItem}>
-          <Ionicons name={tab === "home" ? "home" : "home-outline"} size={22} color={tab === "home" ? colors.primary : colors.textMuted} />
-          <Text style={[styles.tabBarText, tab === "home" && styles.tabBarTextActive]}>Accueil</Text>
-        </Pressable>
+      {!isKeyboardVisible && <TabBar role={user.role} tab={tab} onSelect={selectTab} onCenter={openReport} />}
 
-        {user.role !== "citizen" && (
-          <Pressable onPress={() => setTab("map")} style={styles.tabBarItem}>
-            <Ionicons name={tab === "map" ? "map" : "map-outline"} size={22} color={tab === "map" ? colors.primary : colors.textMuted} />
-            <Text style={[styles.tabBarText, tab === "map" && styles.tabBarTextActive]}>Carte</Text>
-          </Pressable>
-        )}
-
-        {/* Bouton central flottant (+) Signaler */}
-        <Pressable onPress={() => setQuickReportOpen(true)} style={styles.centerFloatingButton}>
-          <Ionicons name="add" size={28} color="#FFFFFF" />
-        </Pressable>
-
-        {user.role !== "restaurant" ? (
-          <Pressable onPress={() => setTab("reports")} style={styles.tabBarItem}>
-            <Ionicons name={tab === "reports" ? "list" : "list-outline"} size={22} color={tab === "reports" ? colors.primary : colors.textMuted} />
-            <Text style={[styles.tabBarText, tab === "reports" && styles.tabBarTextActive]}>Signalements</Text>
-          </Pressable>
-        ) : (
-          <Pressable onPress={() => setTab("donations")} style={styles.tabBarItem}>
-            <Ionicons name={tab === "donations" ? "storefront" : "storefront-outline"} size={22} color={tab === "donations" ? colors.primary : colors.textMuted} />
-            <Text style={[styles.tabBarText, tab === "donations" && styles.tabBarTextActive]}>Invendus</Text>
-          </Pressable>
-        )}
-
-        {user.role === "admin" ? (
-          <Pressable onPress={() => setTab("admin")} style={styles.tabBarItem}>
-            <Ionicons name={tab === "admin" ? "shield" : "shield-outline"} size={22} color={tab === "admin" ? colors.primary : colors.textMuted} />
-            <Text style={[styles.tabBarText, tab === "admin" && styles.tabBarTextActive]}>Admin</Text>
-          </Pressable>
-        ) : (
-          <Pressable onPress={() => setProfileModalOpen(true)} style={styles.tabBarItem}>
-            <Ionicons name="person-outline" size={22} color={colors.textMuted} />
-            <Text style={styles.tabBarText}>Profil</Text>
-          </Pressable>
-        )}
-        </View>
-      )}
-
-      <QuickReportModal visible={quickReportOpen} close={() => setQuickReportOpen(false)} />
+      <QuickReportModal
+        visible={quickReportOpen}
+        close={() => setQuickReportOpen(false)}
+        user={user}
+        onSent={() => setRefreshKey((k) => k + 1)}
+      />
       <ProfileModal
         visible={profileModalOpen}
         user={user}
@@ -1493,10 +1851,10 @@ function PrivateApp({ session, logout, updateUser }) {
 }
 
 /* ─────────────────────────────────────────────────────────────
-   ÉCRAN ACCUEIL PERSONNALISÉ PAR RÔLE
+   Accueil connecté
 ───────────────────────────────────────────────────────────── */
 
-function HomeScreen({ user, goTab, openReport }) {
+function HomeScreen({ user, goTab, openReport, openProfile }) {
   const [reports, setReports] = useState([]);
   const [donations, setDonations] = useState([]);
   const [posts, setPosts] = useState([]);
@@ -1517,204 +1875,222 @@ function HomeScreen({ user, goTab, openReport }) {
     api.get("/blog").then(({ data }) => setPosts(data)).catch(() => {});
     if (user.role === "admin") {
       api.get("/admin/dashboard").then(({ data }) => setAdminStats(data)).catch(() => {});
-    } else {
+    }
+    if (user.role !== "restaurant") {
       api.get("/reports").then(({ data }) => setReports(data)).catch(() => {});
+    }
+    if (user.role !== "admin") {
       api.get("/donations").then(({ data }) => setDonations(data)).catch(() => {});
     }
   }, [user.role]);
 
-  const urgentCount = reports.filter((r) => r.urgency === "red" && r.status !== "resolved").length;
+  const open = reports.filter((r) => !["resolved", "removed"].includes(r.status));
+  const urgentCount = open.filter((r) => r.urgency === "red").length;
   const inProgressCount = reports.filter((r) => r.status === "in_progress").length;
   const resolvedCount = reports.filter((r) => r.status === "resolved").length;
+  const collected = donations.filter((d) => d.status === "collected");
+  const toCollect = donations.filter((d) => d.status === "assigned");
+  const partnerCount = new Set(
+    donations.map((d) => d.assignedAssociation?._id || d.assignedAssociation).filter(Boolean).map(String)
+  ).size;
+
+  const hour = new Date().getHours();
+  const hello = hour >= 18 || hour < 5 ? "Bonsoir" : "Bonjour";
+  const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
+
+  const hero = {
+    citizen: { title: "Vous avez vu\nquelqu'un en\ndifficulté ?", photo: photoSeine, onPress: openReport },
+    association: {
+      title: open.length ? `${plural(open.length, "signalement", "signalements")}\nà traiter.` : "Votre secteur\nest calme.",
+      photo: photoSeine,
+      onPress: () => goTab("reports")
+    },
+    restaurant: { title: "Un invendu\npeut nourrir\nune famille.", photo: photoProduce, onPress: () => goTab("donations") },
+    admin: {
+      title: adminStats?.pendingOrganizations
+        ? `${plural(adminStats.pendingOrganizations, "structure", "structures")}\nà valider.`
+        : "Tout est\nà jour.",
+      photo: photoSeine,
+      onPress: () => goTab("admin")
+    }
+  }[user.role] || { title: "Vous avez vu\nquelqu'un en\ndifficulté ?", photo: photoSeine, onPress: openReport };
+
+  const stats = {
+    citizen: [
+      ["megaphone-outline", reports.length, "Signalements"],
+      ["time-outline", inProgressCount, "En cours"],
+      ["checkmark-circle-outline", resolvedCount, "Résolus"]
+    ],
+    association: [
+      ["alert-circle-outline", urgentCount, "Urgents"],
+      ["time-outline", inProgressCount, "En cours"],
+      ["cube-outline", toCollect.length, "Dons à collecter"]
+    ],
+    restaurant: [
+      ["cube-outline", donations.length, "Dons partagés"],
+      ["bag-check-outline", collected.length, "Collectés"],
+      ["heart-outline", partnerCount, "Associations"]
+    ],
+    admin: [
+      ["people-outline", adminStats?.users ?? "—", "Utilisateurs"],
+      ["shield-checkmark-outline", adminStats?.pendingOrganizations ?? "—", "À valider"],
+      ["map-outline", adminStats?.reports ?? reports.length, "Signalements"]
+    ]
+  }[user.role] || [];
+
+  const actions = {
+    citizen: [
+      ["megaphone-outline", "Signaler\nune situation", openReport],
+      ["list-outline", "Suivre mes\nsignalements", () => goTab("reports")]
+    ],
+    association: [
+      ["map-outline", "Voir la carte\ndu secteur", () => goTab("map")],
+      ["cube-outline", "Collecter\ndes invendus", () => goTab("donations")]
+    ],
+    restaurant: [
+      ["cube-outline", "Déclarer\ndes invendus", () => goTab("donations")],
+      ["megaphone-outline", "Signaler\nune situation", openReport]
+    ],
+    admin: [
+      ["shield-outline", "Modération\net comptes", () => goTab("admin")],
+      ["map-outline", "Carte des\nsignalements", () => goTab("map")]
+    ]
+  }[user.role] || [];
+
+  const canSeeMap = ["association", "admin"].includes(user.role);
 
   return (
     <ScrollView contentContainerStyle={styles.scrollPage} showsVerticalScrollIndicator={false}>
-      {/* Welcome Banner */}
-      <View style={styles.welcomeHeroCard}>
+      <View style={styles.homeHeader}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.welcomeHeroHello}>Bonjour,</Text>
-          <Text style={styles.welcomeHeroName}>
-            {user.firstName && user.lastName
-              ? `${user.firstName} ${user.lastName}`
-              : user.firstName
-              ? user.firstName
-              : user.organizationName || user.email.split("@")[0]}
-          </Text>
-          <View style={styles.zoneBadge}>
-            <Ionicons name="checkmark-circle" size={14} color={colors.primary} />
-            <Text style={styles.zoneBadgeText}>
-              {user.role === "association"
-                ? "Secteur actif · Paris 10e (5 km)"
-                : user.role === "restaurant"
-                ? "Commerce solidaire agréé"
-                : "Citoyen engagé"}
+          <Text style={styles.homeHello} numberOfLines={1}>{hello} {displayNameOf(user)}</Text>
+          <Text style={styles.homeSub}>Ensemble pour une Île-de-France plus solidaire.</Text>
+        </View>
+        <Avatar user={user} onPress={openProfile} />
+      </View>
+
+      <Pressable onPress={hero.onPress} style={({ pressed }) => [styles.homeHero, pressed && { opacity: 0.95 }]}>
+        <Image source={hero.photo} style={styles.homeHeroPhoto} />
+        <View style={styles.homeHeroCurve} />
+        <View style={styles.homeHeroBody}>
+          <Text style={styles.homeHeroTitle}>{hero.title}</Text>
+          <View style={styles.orangeRound}>
+            <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
+          </View>
+        </View>
+      </Pressable>
+
+      <View style={styles.statsCard}>
+        {stats.map(([icon, value, label], i) => (
+          <View key={label} style={[styles.statCol, i > 0 && styles.statColDivider]}>
+            <Ionicons name={icon} size={22} color={i === 2 ? colors.clay : colors.primary} />
+            <Text style={styles.statValue}>{value}</Text>
+            <Text style={styles.statLabel} numberOfLines={2}>{label}</Text>
+          </View>
+        ))}
+      </View>
+
+      <Text style={styles.homeSectionTitle}>Actions rapides</Text>
+      <View style={styles.quickRow}>
+        {actions.map(([icon, label, onPress]) => (
+          <Pressable key={label} onPress={onPress} style={({ pressed }) => [styles.quickCard, pressed && { opacity: 0.9 }]}>
+            <Ionicons name={icon} size={26} color={colors.clay} />
+            <View style={styles.quickBottom}>
+              <Text style={styles.quickText}>{label}</Text>
+              <Ionicons name="arrow-forward" size={18} color={colors.textPrimary} />
+            </View>
+          </Pressable>
+        ))}
+      </View>
+
+      {canSeeMap ? (
+        <Pressable onPress={() => goTab("map")} style={({ pressed }) => [styles.nearCard, pressed && { opacity: 0.92 }]}>
+          <Image source={photoSeine} style={styles.nearPhoto} />
+          <View style={styles.nearFade} />
+          <Ionicons name="location" size={24} color={colors.clay} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.nearTitle}>Autour de moi</Text>
+            <Text style={styles.nearSub}>
+              {urgentCount ? plural(urgentCount, "besoin urgent", "besoins urgents") : plural(open.length, "signalement ouvert", "signalements ouverts")}
             </Text>
           </View>
-        </View>
-      </View>
-
-      {/* KPI Cards Grid */}
-      <View style={styles.kpiGrid}>
-        {user.role === "association" ? (
-          <>
-            <StatCard title="Urgences critiques" value={urgentCount} icon="warning" color={colors.danger} subtitle="Danger immédiat" />
-            <StatCard title="En cours" value={inProgressCount} icon="time" color={colors.alert} subtitle="Interventions" />
-            <StatCard title="Résolus" value={resolvedCount} icon="checkmark-done" color={colors.success} subtitle="Mis à l'abri" />
-            <StatCard title="Invendus à collecter" value={donations.length} icon="storefront-outline" color={colors.info} subtitle="Commerces solidaires" />
-          </>
-        ) : user.role === "restaurant" ? (
-          <>
-            <StatCard title="Dons publiés" value={donations.length} icon="storefront" color={colors.primary} subtitle="Total partagé" />
-            <StatCard title="Repas sauvés" value="70+" icon="heart" color={colors.success} subtitle="Contre le gaspillage" />
-            <StatCard title="Associations" value="4" icon="people" color={colors.info} subtitle="Partenaires" />
-            <StatCard title="Défiscalisation" value="420 €" icon="receipt" color={colors.alert} subtitle="Attestation reçue" />
-          </>
-        ) : user.role === "admin" && adminStats ? (
-          <>
-            <StatCard title="Utilisateurs" value={adminStats.users} icon="people" color={colors.primary} />
-            <StatCard title="À valider" value={adminStats.pendingOrganizations} icon="shield-outline" color={colors.alert} />
-            <StatCard title="Signalements" value={adminStats.reports} icon="map" color={colors.danger} />
-            <StatCard title="Dons alimentaires" value={adminStats.donations} icon="storefront-outline" color={colors.success} />
-          </>
-        ) : (
-          <>
-            <StatCard title="Mes signalements" value={reports.length} icon="megaphone" color={colors.primary} />
-            <StatCard title="Résolus" value={resolvedCount} icon="checkmark-circle" color={colors.success} />
-          </>
-        )}
-      </View>
-
-      {/* Carte en direct du secteur (associations & admins) OU Numéros d'urgence (citoyens) */}
-      {user.role !== "citizen" ? (
-        <View style={styles.sectionContainer}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionHeaderTitle}>Carte des urgences en direct</Text>
-            <Pressable onPress={() => goTab("map")}>
-              <Text style={styles.seeAllLink}>Agrandir la carte →</Text>
-            </Pressable>
+          <View style={styles.orangeRoundSmall}>
+            <Ionicons name="arrow-forward" size={16} color="#FFFFFF" />
           </View>
-          <ReportsMap reports={reports} height={280} />
-        </View>
+        </Pressable>
       ) : (
-        <View style={styles.sectionContainer}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionHeaderTitle}>Numéros d'urgence & Secours</Text>
-          </View>
-          <View style={styles.emergencyNumGrid}>
-            <Pressable onPress={() => Linking.openURL("tel:15")} style={styles.emergencyNumCard}>
-              <View style={[styles.emergencyNumBadge, { backgroundColor: "#FEE2E2" }]}>
-                <Ionicons name="call" size={18} color="#DC2626" />
-              </View>
-              <Text style={styles.emergencyNumNumber}>15</Text>
-              <Text style={styles.emergencyNumLabel}>SAMU</Text>
-              <Text style={styles.emergencyNumDesc}>Urgence vitale</Text>
-            </Pressable>
-
-            <Pressable onPress={() => Linking.openURL("tel:18")} style={styles.emergencyNumCard}>
-              <View style={[styles.emergencyNumBadge, { backgroundColor: "#FFEDD5" }]}>
-                <Ionicons name="flame" size={18} color="#EA580C" />
-              </View>
-              <Text style={styles.emergencyNumNumber}>18</Text>
-              <Text style={styles.emergencyNumLabel}>Pompiers</Text>
-              <Text style={styles.emergencyNumDesc}>Secours & Incendie</Text>
-            </Pressable>
-
-            <Pressable onPress={() => Linking.openURL("tel:115")} style={styles.emergencyNumCard}>
-              <View style={[styles.emergencyNumBadge, { backgroundColor: "#E0E7FF" }]}>
-                <Ionicons name="home" size={18} color="#4338CA" />
-              </View>
-              <Text style={styles.emergencyNumNumber}>115</Text>
-              <Text style={styles.emergencyNumLabel}>Samu Social</Text>
-              <Text style={styles.emergencyNumDesc}>Hébergement</Text>
-            </Pressable>
-
-            <Pressable onPress={() => Linking.openURL("tel:112")} style={styles.emergencyNumCard}>
-              <View style={[styles.emergencyNumBadge, { backgroundColor: "#DCFCE7" }]}>
-                <Ionicons name="shield-checkmark" size={18} color="#15803D" />
-              </View>
-              <Text style={styles.emergencyNumNumber}>112</Text>
-              <Text style={styles.emergencyNumLabel}>Europe</Text>
-              <Text style={styles.emergencyNumDesc}>Numéro d'urgence</Text>
-            </Pressable>
+        <View style={styles.sosCard}>
+          <Text style={styles.sosTitle}>En cas d'urgence</Text>
+          <View style={styles.sosRow}>
+            {[
+              ["15", "SAMU"],
+              ["115", "Samu social"],
+              ["112", "Urgences"]
+            ].map(([num, label]) => (
+              <Pressable key={num} onPress={() => Linking.openURL(`tel:${num}`)} style={styles.sosBtn}>
+                <Text style={styles.sosBtnNum}>{num}</Text>
+                <Text style={styles.sosBtnLabel}>{label}</Text>
+              </Pressable>
+            ))}
           </View>
         </View>
       )}
 
-      {/* Derniers signalements prioritaires */}
-      {user.role === "association" && reports.length > 0 && (
-        <View style={styles.sectionContainer}>
+      {user.role === "association" && open.length > 0 && (
+        <View style={{ gap: 10 }}>
           <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionHeaderTitle}>Signalements prioritaires</Text>
-            <Pressable onPress={() => goTab("reports")}>
-              <Text style={styles.seeAllLink}>Voir tout →</Text>
+            <Text style={styles.homeSectionTitle}>À traiter en priorité</Text>
+            <Pressable onPress={() => goTab("reports")} hitSlop={8}>
+              <Text style={styles.seeAllLink}>Voir tout</Text>
             </Pressable>
           </View>
-          {reports.slice(0, 2).map((r) => (
-            <View key={r._id} style={styles.priorityCard}>
-              {r.imageUrl ? (
-                <Pressable
-                  onPress={() => setLightbox({ url: r.imageUrl, title: r.addressHint || "Photo du signalement" })}
-                  style={styles.priorityImageWrapper}
-                >
-                  <Image source={{ uri: r.imageUrl }} style={styles.priorityCardImage} />
-                  <View style={styles.imageZoomBadge}>
-                    <Ionicons name="scan-outline" size={13} color="#FFFFFF" />
-                    <Text style={styles.imageZoomBadgeText}>Photo</Text>
+          {[...open]
+            .sort((a, b) => (a.urgency === "red" ? -1 : 0) - (b.urgency === "red" ? -1 : 0))
+            .slice(0, 3)
+            .map((r) => (
+              <Pressable key={r._id} onPress={() => goTab("reports")} style={styles.listRow}>
+                {r.imageUrl ? (
+                  <Pressable onPress={() => setLightbox({ url: r.imageUrl, title: r.addressHint || "Photo du signalement" })}>
+                    <Image source={{ uri: r.imageUrl }} style={styles.listThumb} />
+                  </Pressable>
+                ) : (
+                  <View style={[styles.listThumb, styles.listThumbIcon]}>
+                    <Ionicons name={r.type === "group" ? "people" : "person"} size={24} color={colors.primary} />
                   </View>
-                </Pressable>
-              ) : null}
-              <View style={styles.priorityCardHeader}>
-                <View style={[styles.urgencyDot, { backgroundColor: r.urgency === "red" ? colors.danger : colors.alert }]} />
-                <Text style={styles.priorityCardTitle}>
-                  {r.type === "group" ? "Groupe en détresse" : "Personne seule"}
-                </Text>
-                <View style={[styles.statusBadgeSmall, { backgroundColor: r.status === "resolved" ? "#DCFCE7" : "#FEF3C7" }]}>
-                  <Text style={[styles.statusBadgeSmallText, { color: r.status === "resolved" ? "#166534" : "#92400E" }]}>
-                    {statusLabels[r.status]}
-                  </Text>
+                )}
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={styles.listTitle} numberOfLines={1}>{r.type === "group" ? "Groupe" : "Personne seule"}</Text>
+                  <Text style={styles.listMeta} numberOfLines={1}>{r.addressHint || "Position GPS"}</Text>
                 </View>
-              </View>
-              <Text style={styles.priorityCardAddress}>📍 {r.addressHint || "Localisation GPS"}</Text>
-              {r.comment ? <Text style={styles.priorityCardComment}>« {r.comment} »</Text> : null}
-              <View style={styles.priorityCardActions}>
-                <Pressable
-                  onPress={() => goTab("reports")}
-                  style={styles.actionChipButton}
-                >
-                  <Text style={styles.actionChipButtonText}>Prendre en charge</Text>
-                </Pressable>
-              </View>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {/* Quick Action Citoyen */}
-      {user.role === "citizen" && (
-        <View style={styles.citizenActionCard}>
-          <Ionicons name="megaphone" size={32} color={colors.primary} />
-          <Text style={styles.citizenActionTitle}>Un besoin urgent observé ?</Text>
-          <Text style={styles.citizenActionText}>
-            Signalez immédiatement la position pour orienter les équipes du Samu Social et de la Croix-Rouge.
-          </Text>
-          <PrimaryButton title="Créer un signalement" icon="add" onPress={openReport} />
+                <View style={{ alignItems: "flex-end", gap: 6 }}>
+                  <UrgencyBadge urgency={r.urgency} />
+                  <Text style={styles.listMeta}>{timeAgo(r.createdAt)}</Text>
+                </View>
+              </Pressable>
+            ))}
         </View>
       )}
 
       {posts.length > 0 && (
-        <View style={styles.sectionContainer}>
-          <Text style={styles.sectionHeaderTitle}>Actualités solidaires</Text>
-          <Text style={styles.bodyMuted}>Les dernières informations de Solid'Aid</Text>
-          {posts.slice(0, 5).map((post) => (
-            <View key={post._id} style={[styles.priorityCard, { marginTop: 10 }]}>
-              {post.imageUrl ? (
-                <Image source={{ uri: post.imageUrl }} style={{ width: "100%", height: 130, borderRadius: 10, marginBottom: 8 }} resizeMode="cover" />
-              ) : null}
-              <Text style={styles.priorityCardTitle}>{post.title}</Text>
-              <Text style={styles.bodyMuted}>{post.category} · {post.author}</Text>
-              <Text style={styles.priorityCardComment}>{post.summary}</Text>
-            </View>
-          ))}
+        <View style={{ gap: 10 }}>
+          <Text style={styles.homeSectionTitle}>Des nouvelles du terrain</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginHorizontal: -18 }} contentContainerStyle={{ paddingHorizontal: 18 }}>
+            {posts.slice(0, 6).map((p) => (
+              <View key={p._id} style={styles.newsCard}>
+                {p.imageUrl ? (
+                  <Image source={{ uri: p.imageUrl }} style={styles.newsImage} />
+                ) : (
+                  <View style={[styles.newsImage, { backgroundColor: colors.mintSoft, justifyContent: "center", alignItems: "center" }]}>
+                    <Ionicons name="newspaper-outline" size={26} color={colors.primary} />
+                  </View>
+                )}
+                <View style={{ padding: 12 }}>
+                  <Text style={styles.newsCardTitle} numberOfLines={2}>{p.title}</Text>
+                  <Text style={styles.newsCardSummary} numberOfLines={2}>{p.summary}</Text>
+                </View>
+              </View>
+            ))}
+          </ScrollView>
         </View>
       )}
 
@@ -1723,52 +2099,144 @@ function HomeScreen({ user, goTab, openReport }) {
   );
 }
 
+function UrgencyBadge({ urgency }) {
+  const tint = urgencyColors[urgency] || urgencyColors.yellow;
+  return (
+    <View style={[styles.urgencyBadge, { backgroundColor: `${tint}1A` }]}>
+      {urgency === "red" ? <Ionicons name="alert-circle" size={13} color={tint} /> : <View style={[styles.urgencyBadgeDot, { backgroundColor: tint }]} />}
+      <Text style={[styles.urgencyBadgeText, { color: tint }]}>{urgency === "red" ? "Urgent" : urgencyLabels[urgency] || "Important"}</Text>
+    </View>
+  );
+}
+
 /* ─────────────────────────────────────────────────────────────
-   ÉCRAN CARTE PLEIN ÉCRAN
+   Carte plein écran
 ───────────────────────────────────────────────────────────── */
 
 function MapScreen() {
   const [reports, setReports] = useState([]);
   const [filter, setFilter] = useState("all");
+  const [selected, setSelected] = useState(null);
 
   useEffect(() => {
     api.get("/reports").then(({ data }) => setReports(data)).catch(() => {});
   }, []);
 
-  const filteredReports = reports.filter((r) => {
-    if (filter === "red") return r.urgency === "red";
-    if (filter === "food") return (r.needs || []).includes("food");
-    if (filter === "shelter") return (r.needs || []).includes("shelter");
+  const filtered = reports.filter((r) => {
+    if (r.status === "removed") return false;
+    if (filter === "red") return r.urgency === "red" && r.status !== "resolved";
+    if (filter === "todo") return ["new", "in_progress"].includes(r.status);
+    if (filter === "resolved") return r.status === "resolved";
     return true;
   });
 
   return (
-    <View style={[styles.flex, { paddingBottom: 72, minHeight: 0 }]}>
-      {/* Filtres de la carte */}
-      <View style={styles.mapFilterBar}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 12 }}>
-          {[
-            ["all", "Tous les repères"],
-            ["red", "🚨 Critiques"],
-            ["food", "🍲 Repas"],
-            ["shelter", "🏠 Hébergement"]
-          ].map(([id, title]) => (
-            <Pressable
-              key={id}
-              onPress={() => setFilter(id)}
-              style={[styles.mapFilterChip, filter === id && styles.mapFilterChipActive]}
-            >
-              <Text style={[styles.mapFilterChipText, filter === id && styles.mapFilterChipTextActive]}>
-                {title}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
+    <View style={[styles.flex, { paddingBottom: 86, minHeight: 0 }]}>
+      <View style={styles.screenHeader}>
+        <Text style={styles.screenTitle}>Signalements</Text>
+        <Text style={styles.screenCount}>{filtered.length}</Text>
       </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={styles.chipsRow}>
+        {[
+          ["all", "Tous"],
+          ["red", "Urgents"],
+          ["todo", "À traiter"],
+          ["resolved", "Résolus"]
+        ].map(([id, title]) => (
+          <Pressable
+            key={id}
+            onPress={() => {
+              setFilter(id);
+              setSelected(null);
+            }}
+            style={[styles.chip, filter === id && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, filter === id && styles.chipTextActive]}>{title}</Text>
+            {id === "red" ? <View style={styles.chipDot} /> : null}
+          </Pressable>
+        ))}
+      </ScrollView>
+
       <View style={{ flex: 1, width: "100%", minHeight: 0 }}>
-        <ReportsMap reports={filteredReports} height="100%" isFull />
+        <ReportsMap reports={filtered} height="100%" isFull onSelectReport={setSelected} />
+        {selected ? (
+          <View style={styles.mapSheet}>
+            <View style={styles.mapSheetHandle} />
+            <View style={{ flexDirection: "row", gap: 12, alignItems: "center" }}>
+              {selected.imageUrl ? (
+                <Image source={{ uri: selected.imageUrl }} style={styles.mapSheetPhoto} />
+              ) : (
+                <View style={[styles.mapSheetPhoto, styles.listThumbIcon]}>
+                  <Ionicons name={selected.type === "group" ? "people" : "person"} size={30} color={colors.primary} />
+                </View>
+              )}
+              <View style={{ flex: 1, gap: 4 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                  <UrgencyBadge urgency={selected.urgency} />
+                  <Text style={styles.listMeta}>{timeAgo(selected.createdAt)}</Text>
+                </View>
+                <Text style={styles.mapSheetTitle} numberOfLines={1}>
+                  {(selected.needs || []).length ? labels[selected.needs[0]] || "Signalement" : "Signalement"} · {selected.type === "group" ? "groupe" : "personne seule"}
+                </Text>
+                <View style={styles.metaRow}>
+                  <Ionicons name="location-outline" size={13} color={colors.textMuted} />
+                  <Text style={styles.listMeta} numberOfLines={1}>{selected.addressHint || "Position GPS"}</Text>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => openDirections(selected.location.coordinates[1], selected.location.coordinates[0])}
+                style={styles.mapSheetGo}
+                accessibilityLabel="Itinéraire"
+              >
+                <Ionicons name="navigate" size={18} color="#FFFFFF" />
+              </Pressable>
+            </View>
+            <Pressable onPress={() => setSelected(null)} style={styles.mapSheetClose} hitSlop={8}>
+              <Ionicons name="close" size={16} color={colors.textMuted} />
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     </View>
+  );
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Numéros d'urgence
+───────────────────────────────────────────────────────────── */
+
+function EmergencyScreen() {
+  const numbers = [
+    ["15", "SAMU", "Malaise, blessure, urgence médicale", colors.danger],
+    ["112", "Urgences", "Numéro européen, depuis n'importe quel téléphone", colors.primary],
+    ["115", "Samu social", "Mise à l'abri, hébergement d'urgence", colors.clay],
+    ["17", "Police", "Danger, violence, agression", colors.info],
+    ["18", "Pompiers", "Incendie, accident, personne en péril", colors.danger],
+    ["114", "Urgences par SMS", "Pour les personnes sourdes ou qui ne peuvent pas parler", colors.primary]
+  ];
+  return (
+    <ScrollView contentContainerStyle={styles.scrollPage} showsVerticalScrollIndicator={false}>
+      <View style={styles.screenHeaderInline}>
+        <Text style={styles.screenTitle}>Urgences</Text>
+        <Text style={styles.homeSub}>Solid'Aid ne remplace pas les secours. Si une vie est en jeu, appelez.</Text>
+      </View>
+      {numbers.map(([num, title, desc, tint]) => (
+        <Pressable
+          key={num}
+          onPress={() => Linking.openURL(num === "114" ? "sms:114" : `tel:${num}`)}
+          style={({ pressed }) => [styles.listRow, pressed && { opacity: 0.9 }]}
+        >
+          <View style={[styles.emergencyNumBox, { backgroundColor: `${tint}14` }]}>
+            <Text style={[styles.emergencyNumBig, { color: tint }]}>{num}</Text>
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.listTitle}>{title}</Text>
+            <Text style={styles.listMeta}>{desc}</Text>
+          </View>
+          <Ionicons name={num === "114" ? "chatbubble-outline" : "call-outline"} size={20} color={colors.primary} />
+        </Pressable>
+      ))}
+    </ScrollView>
   );
 }
 
@@ -1817,6 +2285,33 @@ function ReportsScreen({ user, openNew }) {
     } catch (e) {
       Alert.alert("Erreur", errorMessage(e));
     }
+  };
+
+  // Contenu abusif (insulte, fausse alerte, photo humiliante) : demande de retrait à la modération.
+  const reportAbuse = (report) => {
+    Alert.alert(
+      "Signaler ce contenu ?",
+      "Il sera examiné par l'équipe de modération sous 24 heures, retiré s'il enfreint les conditions d'utilisation, et son auteur pourra être bloqué.",
+      [
+        { text: "Annuler", style: "cancel" },
+        {
+          text: "Signaler",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await api.patch(`/reports/${report._id}`, {
+                status: "removed",
+                associationNotes: "Contenu signalé comme abusif par l'association."
+              });
+              Alert.alert("Merci", "La modération a été prévenue.");
+              load();
+            } catch (e) {
+              Alert.alert("Erreur", errorMessage(e));
+            }
+          }
+        }
+      ]
+    );
   };
 
   return (
@@ -1871,7 +2366,10 @@ function ReportsScreen({ user, openNew }) {
               </View>
             </View>
 
-            <Text style={styles.reportItemMeta}>📍 {r.addressHint || "Position GPS"} · {formatDate(r.createdAt)}</Text>
+            <View style={styles.metaRow}>
+              <Ionicons name="location-outline" size={13} color={colors.textMuted} />
+              <Text style={styles.reportItemMeta}>{r.addressHint || "Position GPS"} · {formatDate(r.createdAt)}</Text>
+            </View>
             {r.comment ? <Text style={styles.reportItemComment}>{r.comment}</Text> : null}
 
             {/* Needs Chips */}
@@ -1904,9 +2402,16 @@ function ReportsScreen({ user, openNew }) {
                   <Text style={styles.takeActionBtnText}>Prendre en charge</Text>
                 </Pressable>
                 <Pressable onPress={() => updateStatus(r._id, "resolved")} style={styles.resolveActionBtn}>
-                  <Text style={styles.resolveActionBtnText}>Marquer résolu ✓</Text>
+                  <Text style={styles.resolveActionBtnText}>Marquer résolu</Text>
                 </Pressable>
               </View>
+            )}
+
+            {user.role === "association" && r.status !== "removed" && (
+              <Pressable onPress={() => reportAbuse(r)} style={styles.abuseLink} hitSlop={6}>
+                <Ionicons name="flag-outline" size={14} color={colors.textMuted} />
+                <Text style={styles.abuseLinkText}>Signaler un contenu abusif</Text>
+              </Pressable>
             )}
           </View>
         ))
@@ -2022,65 +2527,116 @@ function DonationsScreen({ user }) {
     }
   };
 
+  const isRestaurant = user.role === "restaurant";
+  const donationStatus = {
+    declared: ["En attente", colors.clay],
+    assigned: ["Affecté", colors.primary],
+    collected: ["Collecté", colors.success],
+    cancelled: ["Annulé", colors.textMuted]
+  };
+  const yearValue = Math.round(
+    items
+      .filter((d) => d.status !== "cancelled" && new Date(d.availableDate || d.createdAt).getFullYear() === new Date().getFullYear())
+      .reduce((sum, d) => sum + (d.valuation?.estimatedValueEur || 0), 0)
+  );
+
   return (
     <ScrollView contentContainerStyle={styles.scrollPage} showsVerticalScrollIndicator={false}>
-      <View style={styles.sectionHeaderRow}>
-        <View>
-          <Text style={styles.sectionHeaderTitle}>Invendus alimentaires</Text>
-          <Text style={styles.bodyMuted}>Lutte contre le gaspillage solidaire ({items.length} lots)</Text>
-        </View>
-        {user.role === "restaurant" && (
-          <Pressable onPress={() => setFormOpen(true)} style={styles.smallAddBtn}>
-            <Ionicons name="add" size={20} color="#FFFFFF" />
-            <Text style={styles.smallAddBtnText}>Nouveau don</Text>
-          </Pressable>
-        )}
+      <View style={styles.screenHeaderInline}>
+        <Text style={styles.screenTitle}>Dons alimentaires</Text>
       </View>
 
-      {items.map((d) => (
-        <View key={d._id} style={styles.donationCard}>
-          {d.photoUrl ? (
-            <Pressable
-              onPress={() => setLightbox({ url: d.photoUrl, title: `${d.description} (${d.quantity})` })}
-              style={styles.donationImageWrapper}
-            >
-              <Image source={{ uri: d.photoUrl }} style={styles.donationCardImage} />
-              <View style={styles.imageZoomBadge}>
-                <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
-                <Text style={styles.imageZoomBadgeText}>Agrandir la photo</Text>
-              </View>
-            </Pressable>
+      <View style={styles.donHero}>
+        <Image source={isRestaurant ? photoProduce : photoCrate} style={styles.donHeroPhoto} />
+        <Pressable
+          onPress={isRestaurant ? () => setFormOpen(true) : undefined}
+          disabled={!isRestaurant}
+          style={({ pressed }) => [styles.donHeroCard, pressed && { opacity: 0.95 }]}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={styles.donHeroTitle}>{isRestaurant ? "Déclarer un invendu" : "Invendus à collecter"}</Text>
+            <Text style={styles.donHeroText}>
+              {isRestaurant
+                ? "Partagez vos surplus alimentaires avec une association locale."
+                : items.filter((d) => d.status === "assigned").length
+                ? `${items.filter((d) => d.status === "assigned").length} lot(s) vous attendent chez des commerces proches.`
+                : "Aucun lot en attente pour le moment."}
+            </Text>
+          </View>
+          {isRestaurant ? (
+            <View style={styles.greenSquareBtn}>
+              <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
+            </View>
           ) : null}
+        </Pressable>
+      </View>
 
-          <View style={styles.donationCardHeader}>
-            <View style={styles.donationIconBox}>
-              <Ionicons name="storefront" size={22} color={colors.primary} />
+      <View style={styles.sectionHeaderRow}>
+        <Text style={styles.homeSectionTitle}>{isRestaurant ? "Mes dons récents" : "Dons reçus"}</Text>
+        <Text style={styles.listMeta}>{items.length} lot(s)</Text>
+      </View>
+
+      {items.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <Ionicons name="cube-outline" size={36} color={colors.primary} />
+          <Text style={styles.emptyCardTitle}>{isRestaurant ? "Aucun don pour l'instant" : "Rien à collecter"}</Text>
+          <Text style={[styles.bodyMuted, { textAlign: "center" }]}>
+            {isRestaurant ? "Vos invendus déclarés apparaîtront ici avec leur suivi." : "Les dons des commerces de votre secteur apparaîtront ici."}
+          </Text>
+        </View>
+      ) : null}
+
+      {items.map((d) => {
+        const [statusText, tint] = donationStatus[d.status] || donationStatus.declared;
+        return (
+          <View key={d._id} style={styles.listRow}>
+            {d.photoUrl ? (
+              <Pressable onPress={() => setLightbox({ url: d.photoUrl, title: `${d.description} (${d.quantity})` })}>
+                <Image source={{ uri: d.photoUrl }} style={styles.listThumb} />
+              </Pressable>
+            ) : (
+              <View style={[styles.listThumb, styles.listThumbIcon]}>
+                <Ionicons name="basket-outline" size={26} color={colors.primary} />
+              </View>
+            )}
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={styles.listTitle} numberOfLines={1}>{d.description}</Text>
+              <Text style={styles.listMeta} numberOfLines={1}>≈ {d.quantity}</Text>
+              {!isRestaurant ? (
+                <Text style={styles.listMeta} numberOfLines={1}>
+                  {d.restaurant?.organizationName || "Commerce"} · {d.pickupSlots?.[0]?.start || "18:00"}–{d.pickupSlots?.[0]?.end || "20:00"}
+                </Text>
+              ) : null}
+              {user.role === "association" && d.status === "assigned" ? (
+                <Pressable onPress={() => markCollected(d._id)} hitSlop={6}>
+                  <Text style={styles.seeAllLink}>Marquer comme collecté</Text>
+                </Pressable>
+              ) : null}
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.donationTitle}>{d.description}</Text>
-              <Text style={styles.donationQty}>Quantité : {d.quantity}</Text>
-            </View>
-            <View style={[styles.statusPill, { backgroundColor: d.status === "collected" ? "#DCFCE7" : "#EFF6FF" }]}>
-              <Text style={[styles.statusPillText, { color: d.status === "collected" ? "#166534" : "#1D4ED8" }]}>
-                {statusLabels[d.status]}
+            <View style={{ alignItems: "flex-end", gap: 6 }}>
+              <View style={[styles.statusBadge, { backgroundColor: `${tint}1A` }]}>
+                <Text style={[styles.statusBadgeText, { color: tint }]}>{statusText}</Text>
+              </View>
+              <Text style={styles.listMeta}>
+                {new Date(d.availableDate || d.createdAt).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })}
               </Text>
             </View>
           </View>
+        );
+      })}
 
-          <Text style={styles.donationMeta}>
-            🏪 {d.restaurant?.organizationName || "Commerce solidaire"} · Retrait : {d.pickupSlots?.[0]?.start || "18h"} - {d.pickupSlots?.[0]?.end || "20h"}
-          </Text>
-
-          {user.role === "association" && d.status === "assigned" && (
-            <PrimaryButton
-              title="Marquer comme collecté"
-              icon="checkmark-circle"
-              onPress={() => markCollected(d._id)}
-              style={{ marginTop: 10 }}
-            />
-          )}
+      {isRestaurant && yearValue > 0 ? (
+        <View style={styles.impactCard}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Ionicons name="leaf" size={20} color={colors.primary} />
+            <Text style={styles.impactTitle}>Impact {new Date().getFullYear()}</Text>
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Text style={styles.impactValue}>≈ {yearValue.toLocaleString("fr-FR")} €</Text>
+            <Text style={styles.impactText}>de valeur alimentaire{"\n"}redistribuée</Text>
+          </View>
         </View>
-      ))}
+      ) : null}
 
       {/* Modal Créer Don */}
       <Modal visible={formOpen} animationType="slide">
@@ -2237,6 +2793,45 @@ function AdminScreen() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const createUser = async () => {
+    if (!newUserDraft.email.trim() || newUserDraft.password.length < 8) {
+      Alert.alert("Champs invalides", "Un e-mail et un mot de passe de 8 caractères minimum sont requis.");
+      return;
+    }
+    try {
+      await api.post("/admin/users", newUserDraft);
+      setUserComposerVisible(false);
+      setNewUserDraft({ email: "", password: "", role: "citizen", consentRgpd: true });
+      Alert.alert("Succès", "Utilisateur créé.");
+      load();
+    } catch (e) {
+      Alert.alert("Erreur", errorMessage(e));
+    }
+  };
+
+  const editReport = (report) => {
+    setReportDraft({
+      ...report,
+      adminNotes: report.adminNotes || "",
+      fulfilledNeeds: report.fulfilledNeeds || []
+    });
+  };
+
+  const saveReport = async () => {
+    try {
+      await api.patch(`/reports/${reportDraft._id}`, {
+        adminNotes: reportDraft.adminNotes,
+        fulfilledNeeds: reportDraft.fulfilledNeeds
+      });
+      setSelectedReport({ ...selectedReport, adminNotes: reportDraft.adminNotes, fulfilledNeeds: reportDraft.fulfilledNeeds });
+      setReportDraft(null);
+      Alert.alert("Succès", "Signalement mis à jour.");
+      load();
+    } catch (e) {
+      Alert.alert("Erreur", errorMessage(e));
+    }
+  };
 
   const setStatus = async (id, status) => {
     try {
@@ -2581,9 +3176,17 @@ function AdminScreen() {
               <View style={styles.priorityCard}>
                 <Text style={styles.cardTitle}>Localisation</Text>
                 <Text style={styles.bodyMuted}>{selectedReport.addressHint || "Adresse non renseignée"}</Text>
-                <Text style={styles.bodyMuted}>
-                  GPS : {selectedReport.location?.coordinates?.[1] ?? "—"}, {selectedReport.location?.coordinates?.[0] ?? "—"}
-                </Text>
+                {selectedReport.location?.coordinates?.length === 2 ? (
+                  <>
+                    <ReportsMap reports={[selectedReport]} height={180} />
+                    <Pressable
+                      onPress={() => openDirections(selectedReport.location.coordinates[1], selectedReport.location.coordinates[0])}
+                      hitSlop={6}
+                    >
+                      <Text style={styles.seeAllLink}>Ouvrir l'itinéraire</Text>
+                    </Pressable>
+                  </>
+                ) : null}
               </View>
 
               <View style={styles.priorityCard}>
@@ -2664,12 +3267,17 @@ function AdminScreen() {
               <InputField label="Téléphone" value={userDraft.phone} onChangeText={(phone) => setUserDraft((draft) => ({ ...draft, phone }))} placeholder="Téléphone" />
               <InputField label="Adresse" value={userDraft.address} onChangeText={(address) => setUserDraft((draft) => ({ ...draft, address }))} placeholder="Adresse" />
               <View style={styles.filterChipsRow}>
-                {["active", "pending", "rejected"].map((status) => (
+                {[
+                  ["active", "Actif"],
+                  ["pending", "En attente"],
+                  ["rejected", "Bloqué"]
+                ].map(([status, label]) => (
                   <Pressable key={status} onPress={() => setUserDraft((draft) => ({ ...draft, status }))} style={[styles.filterChipItem, userDraft.status === status && styles.filterChipItemActive]}>
-                    <Text style={[styles.filterChipText, userDraft.status === status && styles.filterChipTextActive]}>{status}</Text>
+                    <Text style={[styles.filterChipText, userDraft.status === status && styles.filterChipTextActive]}>{label}</Text>
                   </Pressable>
                 ))}
               </View>
+              <Text style={styles.bodyMuted}>« Bloqué » coupe immédiatement l'accès du compte à l'application (modération).</Text>
               <PrimaryButton title="Enregistrer" onPress={saveUser} />
             </ScrollView>
           )}
@@ -2735,6 +3343,7 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
   const [subTab, setSubTab] = useState("info"); // "info" | "security" | "legal"
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
   const { keyboardHeight } = useKeyboard();
   const profileScrollRef = useRef(null);
   const profileFieldY = useRef({});
@@ -2758,8 +3367,9 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
   useEffect(() => {
     if (!visible) return;
     const handleBack = () => {
-      if (privacyOpen) {
+      if (privacyOpen || termsOpen) {
         setPrivacyOpen(false);
+        setTermsOpen(false);
         return true;
       }
       if (deleteConfirm) {
@@ -2771,7 +3381,7 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
     };
     const sub = BackHandler.addEventListener("hardwareBackPress", handleBack);
     return () => sub.remove();
-  }, [visible, deleteConfirm, privacyOpen, close]);
+  }, [visible, deleteConfirm, privacyOpen, termsOpen, close]);
 
   // Profil & Coordonnées
   const [email, setEmail] = useState(user.email || "");
@@ -2782,6 +3392,11 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
   const [helloAssoUrl, setHelloAssoUrl] = useState(user.helloAssoUrl || "");
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || "");
   const [savingProfile, setSavingProfile] = useState(false);
+  // Position du local (associations et commerces), modifiable sur la carte.
+  const hasZone = ["association", "restaurant"].includes(user.role);
+  const savedCenter = user.interventionZone?.center?.coordinates;
+  const [zoneCoords, setZoneCoords] = useState(savedCenter?.length === 2 ? savedCenter : initialCoords);
+  const [zoneTouched, setZoneTouched] = useState(false);
 
   // Sécurité & Mot de passe
   const [currentPassword, setCurrentPassword] = useState("");
@@ -2799,6 +3414,8 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
       setRadiusKm(user.interventionZone?.radiusKm ? String(user.interventionZone.radiusKm) : "15");
       setHelloAssoUrl(user.helloAssoUrl || "");
       setAvatarUrl(user.avatarUrl || "");
+      setZoneCoords(user.interventionZone?.center?.coordinates?.length === 2 ? user.interventionZone.center.coordinates : initialCoords);
+      setZoneTouched(false);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -2843,10 +3460,12 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
         avatarUrl: avatarUrl || undefined
       };
       if (user.role === "association") {
-        payload.radiusKm = Number(radiusKm) || 15;
+        payload.radiusKm = Math.min(100, Math.max(1, Number(radiusKm) || 5));
         payload.helloAssoUrl = helloAssoUrl.trim();
       }
+      if (hasZone && zoneTouched) payload.interventionCenter = zoneCoords;
       const { data } = await api.patch("/auth/profile", payload);
+      setZoneTouched(false);
       if (updateUser) {
         await updateUser(data.user);
       }
@@ -3013,7 +3632,7 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
                 icon="person-outline"
                 value={organizationName}
                 onChangeText={setOrganizationName}
-                placeholder="Ex : Croix-Rouge Paris 10 ou Jean Dupont"
+                placeholder="Ex. Jean Paul"
               />
 
               <InputField
@@ -3033,14 +3652,38 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
                 placeholder="Ex : 12 rue de la Paix, 75002 Paris"
               />
 
+              {hasZone && (
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.inputLabel}>
+                    {user.role === "association" ? "Votre secteur sur la carte" : "Votre commerce sur la carte"}
+                  </Text>
+                  {!savedCenter && !zoneTouched ? (
+                    <Text style={[styles.mapHint, { color: colors.clay }]}>
+                      Position pas encore définie : placez votre local pour recevoir les {user.role === "association" ? "signalements" : "collectes"} proches.
+                    </Text>
+                  ) : null}
+                  <LocationPicker
+                    coords={zoneCoords}
+                    onChange={({ coordinates, address: found }) => {
+                      setZoneCoords(coordinates);
+                      setZoneTouched(true);
+                      if (found) setAddress(found);
+                    }}
+                    radiusKm={user.role === "association" ? Math.min(100, Math.max(1, Number(radiusKm) || 5)) : 0}
+                    height={220}
+                    hint={zoneTouched ? "Nouvelle position : pensez à enregistrer." : "Touchez la carte ou déplacez l'épingle pour corriger la position."}
+                  />
+                </View>
+              )}
+
               {user.role === "association" && (
                 <>
                   <InputField
-                    label="Rayon d'action opérationnel (km)"
+                    label="Rayon d'intervention (km, de 1 à 100)"
                     icon="compass-outline"
                     value={radiusKm}
                     onChangeText={setRadiusKm}
-                    placeholder="15"
+                    placeholder="5"
                     keyboardType="numeric"
                   />
                   <InputField
@@ -3074,7 +3717,7 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
           {subTab === "security" && (
             <View style={{ gap: 14 }}>
               <View style={{ backgroundColor: "#F0FDF4", padding: 14, borderRadius: 14, borderWidth: 1, borderColor: "#BBF7D0", gap: 4 }}>
-                <Text style={{ fontSize: 13, fontWeight: "800", color: "#166534" }}>🔒 Changement de mot de passe</Text>
+                <Text style={{ fontSize: 13, fontWeight: "800", color: "#166534" }}>Changement de mot de passe</Text>
                 <Text style={{ fontSize: 11, color: "#15803D", lineHeight: 16 }}>
                   Pour des raisons de sécurité, votre nouveau mot de passe doit comporter au moins 8 caractères.
                 </Text>
@@ -3122,7 +3765,19 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
             <View style={{ gap: 12 }}>
               <Pressable onPress={() => setPrivacyOpen(true)} style={styles.settingsMenuBtn}>
                 <Ionicons name="shield-outline" size={20} color={colors.primary} />
-                <Text style={styles.settingsMenuBtnText}>Politique de Confidentialité (RGPD 2026)</Text>
+                <Text style={styles.settingsMenuBtnText}>Politique de confidentialité</Text>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </Pressable>
+
+              <Pressable onPress={() => setTermsOpen(true)} style={styles.settingsMenuBtn}>
+                <Ionicons name="document-text-outline" size={20} color={colors.primary} />
+                <Text style={styles.settingsMenuBtnText}>Conditions d'utilisation</Text>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </Pressable>
+
+              <Pressable onPress={() => Linking.openURL(`mailto:${CONTACT_EMAIL}`)} style={styles.settingsMenuBtn}>
+                <Ionicons name="mail-outline" size={20} color={colors.primary} />
+                <Text style={styles.settingsMenuBtnText}>Nous contacter · {CONTACT_EMAIL}</Text>
                 <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
               </Pressable>
 
@@ -3167,6 +3822,7 @@ function ProfileModal({ visible, user, updateUser, logout, close }) {
         )}
 
         <PrivacyModal visible={privacyOpen} close={() => setPrivacyOpen(false)} />
+        <TermsModal visible={termsOpen} close={() => setTermsOpen(false)} />
         </KeyboardAvoidingView>
       </SafeAreaView>
     </Modal>
@@ -3186,55 +3842,101 @@ function PendingScreen({ user, logout }) {
   );
 }
 
-function PrivacyModal({ visible, close }) {
+const CONTACT_EMAIL = "contact@dynesistech.fr";
+const PRIVACY_URL = "https://solidaid.fr/privacy.html";
+const TERMS_URL = "https://solidaid.fr/conditions.html";
+
+function LegalSection({ title, children }) {
   return (
-    <Modal visible={visible} animationType="slide">
+    <View style={styles.legalSection}>
+      <Text style={styles.cardTitle}>{title}</Text>
+      <Text style={styles.legalText}>{children}</Text>
+    </View>
+  );
+}
+
+function LegalModal({ visible, close, title, url, children }) {
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={close}>
       <SafeAreaView style={styles.modalSafeArea}>
         <View style={styles.modalTopNav}>
-          <Pressable onPress={close} style={styles.modalCloseBtn}>
+          <Pressable onPress={close} style={styles.modalCloseBtn} accessibilityLabel="Fermer">
             <Ionicons name="close" size={24} color={colors.primaryDark} />
           </Pressable>
-          <Text style={styles.modalHeaderTitle}>Politique de Confidentialité</Text>
+          <Text style={[styles.modalHeaderTitle, { flex: 1 }]} numberOfLines={1}>{title}</Text>
         </View>
         <ScrollView contentContainerStyle={styles.modalScrollBody}>
-          <Text style={styles.bodyMuted}>Conformité Google Play Console & RGPD 2026</Text>
-          <View style={styles.kpiCard}>
-            <Text style={styles.cardTitle}>1. Données collectées</Text>
-            <Text style={styles.bodyMuted}>
-              • Géolocalisation : utilisée uniquement lors d'un signalement ou pour définir la zone d'action associative. Aucun suivi en arrière-plan.{"\n"}
-              • Caméra & Photos : utilisées facultativement pour illustrer une situation observée ou un don d'invendus.{"\n"}
-              • Compte : e-mail, nom, téléphone, adresse et informations de structure. Les mots de passe sont hachés.
-              • Signalements et dons : commentaires, photos facultatives, coordonnées et informations de prise en charge.
-            </Text>
+          <Text style={styles.bodyMuted}>Solid'Aid est édité par DYNESIS TECH, 25 rue de Ponthieu, 75008 Paris.</Text>
+          {children}
+          <View style={styles.legalSection}>
+            <Text style={styles.cardTitle}>Nous contacter</Text>
+            <Pressable onPress={() => Linking.openURL(`mailto:${CONTACT_EMAIL}`)} hitSlop={6}>
+              <Text style={styles.seeAllLink}>{CONTACT_EMAIL}</Text>
+            </Pressable>
           </View>
-          <View style={styles.kpiCard}>
-            <Text style={styles.cardTitle}>2. Partage et protection</Text>
-            <Text style={styles.bodyMuted}>
-              Les signalements sont transmis aux associations qui leur sont affectées. Les informations de contact peuvent être partagées pour coordonner la prise en charge. Aucun SDK publicitaire n'est intégré au code examiné.
-            </Text>
-          </View>
-          <View style={styles.kpiCard}>
-            <Text style={styles.cardTitle}>3. Suppression de compte</Text>
-            <Text style={styles.bodyMuted}>
-              La suppression dans l'application efface votre compte, ses signalements et ses dons associés. Sur le Web, demandez un lien de confirmation envoyé à l'adresse du compte. Des journaux de sécurité anonymisés et des sauvegardes à durée limitée peuvent subsister.
-            </Text>
-          </View>
-          <PrimaryButton title="Fermer" onPress={close} style={{ marginTop: 12 }} />
+          <Pressable onPress={() => Linking.openURL(url)} hitSlop={6}>
+            <Text style={[styles.seeAllLink, { textAlign: "center" }]}>Lire la version complète en ligne</Text>
+          </Pressable>
+          <PrimaryButton title="Fermer" variant="white" onPress={close} style={{ marginTop: 8 }} />
         </ScrollView>
       </SafeAreaView>
     </Modal>
   );
 }
 
+function PrivacyModal({ visible, close }) {
+  return (
+    <LegalModal visible={visible} close={close} title="Confidentialité" url={PRIVACY_URL}>
+      <LegalSection title="Ce que nous collectons">
+        Compte : e-mail, mot de passe (chiffré), prénom, nom. Pour les associations et commerces : nom de la structure, SIREN, téléphone, adresse et position du local.{"\n"}
+        Signalements et dons : description, besoins, position choisie sur la carte, photo facultative.{"\n"}
+        Aucune donnée n'est utilisée pour de la publicité ou du pistage. Pas d'identifiant publicitaire, pas d'outil d'analyse d'audience.
+      </LegalSection>
+      <LegalSection title="Position, appareil photo, photos">
+        La position n'est utilisée que lorsque l'application est ouverte, pour placer un signalement ou votre local sur la carte. Jamais en arrière-plan.{"\n"}
+        L'appareil photo et les photos ne servent qu'à joindre l'image que vous choisissez. Ces autorisations sont facultatives : vous pouvez toujours saisir une adresse à la main.
+      </LegalSection>
+      <LegalSection title="Qui voit vos données">
+        Un signalement n'est jamais public : seuls son auteur, l'association du secteur et les administrateurs y ont accès.{"\n"}
+        Prestataires techniques : hébergement (Render, MongoDB Atlas), envoi d'e-mails, et service de cartes (Plans d'Apple sur iPhone, Google Maps sur les autres téléphones).
+      </LegalSection>
+      <LegalSection title="Vos droits">
+        Accès, rectification, suppression, portabilité, opposition : écrivez-nous. Vous pouvez aussi saisir la CNIL (cnil.fr).{"\n"}
+        Supprimer votre compte : Profil, onglet « RGPD & Compte », « Supprimer mon compte et mes données ». La suppression est immédiate.
+      </LegalSection>
+    </LegalModal>
+  );
+}
+
+function TermsModal({ visible, close }) {
+  return (
+    <LegalModal visible={visible} close={close} title="Conditions d'utilisation" url={TERMS_URL}>
+      <LegalSection title="À quoi sert Solid'Aid">
+        Signaler une personne en difficulté ou proposer des invendus, pour qu'une association proche puisse agir. Solid'Aid ne remplace pas les secours : en cas de danger immédiat, appelez le 15, le 112 ou le 115.
+      </LegalSection>
+      <LegalSection title="Tolérance zéro">
+        Sont interdits : insultes, propos haineux ou discriminatoires, harcèlement, contenus violents, sexuels ou humiliants, fausses alertes, et toute photo portant atteinte à la dignité d'une personne. Évitez de photographier les visages.{"\n"}
+        Les textes sont filtrés automatiquement et chaque contenu peut être signalé. Nous traitons les signalements sous 24 heures : le contenu est retiré et son auteur peut être bloqué définitivement.
+      </LegalSection>
+      <LegalSection title="Comptes">
+        Vous êtes responsable de votre compte et des informations que vous publiez. Les associations et commerces sont vérifiés avant activation. Vous pouvez supprimer votre compte à tout moment depuis l'application.
+      </LegalSection>
+      <LegalSection title="Crédits photo">
+        Photos réelles sous licence libre, via Wikimedia Commons : Pierre Blaché (Paris, CC0), Sven Scheuermeier (légumes, CC0), cagette de légumes (domaine public).
+      </LegalSection>
+    </LegalModal>
+  );
+}
+
 /* ─────────────────────────────────────────────────────────────
-   STYLES ET DESIGN SYSTEM DE HAUTE PRÉCISION
+   Styles
 ───────────────────────────────────────────────────────────── */
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   appContainer: {
     flex: 1,
-    backgroundColor: Platform.OS === "web" ? "#EBF3EF" : colors.background,
+    backgroundColor: Platform.OS === "web" ? colors.sand : colors.background,
     alignItems: "center",
     paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 28) : 0
   },
@@ -3262,133 +3964,67 @@ const styles = StyleSheet.create({
   },
   scrollPage: {
     padding: 18,
-    paddingBottom: Platform.select({ android: 125, ios: 125, default: 100 }),
-    gap: 16,
+    paddingTop: 14,
+    paddingBottom: Platform.select({ android: 120, ios: 124, default: 110 }),
+    gap: 18,
     width: "100%",
     maxWidth: 680,
     alignSelf: "center"
   },
-  loadingScreen: { flex: 1, justifyContent: "center", alignItems: "center", padding: 30, gap: 16, backgroundColor: colors.background },
+  loadingScreen: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background },
   loadingText: { color: colors.textSecondary, fontSize: 14, fontWeight: "600" },
 
   // Brand Header
   brandContainer: { flexDirection: "row", alignItems: "center", gap: 10 },
   brandLogoBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 42,
+    height: 42,
+    borderRadius: 13,
     backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
     borderColor: colors.border,
-    shadowColor: colors.primary,
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
-    elevation: 2,
     overflow: "hidden"
   },
-  brandLogoImage: {
-    width: 40,
-    height: 40
-  },
-  brandText: { fontSize: 20, fontWeight: "900", color: colors.primaryDark, letterSpacing: 0.3 },
-  brandTagline: { fontSize: 10, fontWeight: "700", color: colors.textMuted },
-  headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  bellButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border },
+  brandLogoImage: { width: 38, height: 38 },
+  brandText: { fontSize: 22, fontFamily: fonts.display, color: colors.primaryDark, letterSpacing: -0.3 },
 
-  // Hero Card Screen 1
-  heroCard: {
-    borderRadius: 24,
-    overflow: "hidden",
-    position: "relative",
-    backgroundColor: colors.cardBg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: "#000",
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 2
-  },
-  heroImageVisual: { width: "100%", height: 180, maxHeight: 220, resizeMode: "cover" },
-  heroOverlay: { padding: 18, backgroundColor: "#FFFFFF", gap: 6 },
-  heroMainTitle: { fontSize: 26, lineHeight: 32, fontWeight: "900", color: colors.primaryDark, letterSpacing: -0.4 },
-  heroMainSubtitle: { fontSize: 13, lineHeight: 19, color: colors.textSecondary },
 
   // CTAs
-  ctaGroup: { gap: 10 },
-  primaryButton: {
-    minHeight: 52,
-    borderRadius: 16,
-    backgroundColor: colors.primary,
-    justifyContent: "center",
-    paddingHorizontal: 20,
-    shadowColor: colors.primary,
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 2
-  },
+  primaryButton: { minHeight: 54, borderRadius: 28, backgroundColor: colors.primary, justifyContent: "center", paddingHorizontal: 22 },
   buttonSecondary: { backgroundColor: colors.primaryDark },
-  buttonWhite: { backgroundColor: "#FFFFFF", borderWidth: 1.5, borderColor: colors.primary },
+  buttonWhite: { backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border },
   buttonDanger: { backgroundColor: colors.danger },
-  buttonContent: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  primaryButtonText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800", flex: 1, textAlign: "left" },
-  buttonTextSecondary: { color: colors.primary },
+  buttonContent: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 },
+  primaryButtonText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700", letterSpacing: 0.1 },
+  buttonTextSecondary: { color: colors.primaryDark },
 
-  // 4 Feature Cards (Pastel Screen 1) - Responsive Flex Basis
-  featureGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 10, columnGap: 8, justifyContent: "space-between" },
-  featureCard: {
-    width: "48%",
-    borderRadius: 18,
-    padding: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    minHeight: 96
-  },
-  featureIconCircle: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center", marginBottom: 2 },
-  featureCardTitle: { fontSize: 13, fontWeight: "800", color: colors.primaryDark },
-  featureCardText: { fontSize: 11, color: colors.textSecondary, textAlign: "center" },
 
-  // Banner
-  bannerCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.mintSoft,
-    borderRadius: 18,
-    padding: 14,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: colors.mintSurface
-  },
-  bannerIconBox: { width: 40, height: 40, borderRadius: 12, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center" },
-  bannerTitle: { fontSize: 13, fontWeight: "800", color: colors.primaryDark },
-  bannerText: { fontSize: 11, color: colors.textSecondary },
 
   // Actualités
-  newsCard: { width: 220, backgroundColor: "#FFFFFF", borderRadius: 16, overflow: "hidden", borderWidth: 1, borderColor: colors.border, marginRight: 12 },
+  newsCard: { width: 230, backgroundColor: "#FFFFFF", borderRadius: 20, overflow: "hidden", borderWidth: 1, borderColor: colors.borderLight, marginRight: 12 },
   newsImage: { width: "100%", height: 105, resizeMode: "cover" },
-  newsCardTitle: { fontSize: 13, fontWeight: "800", color: colors.primaryDark },
-  newsCardSummary: { fontSize: 11, color: colors.textMuted, marginTop: 4 },
+  newsCardTitle: { fontSize: 15, fontFamily: fonts.displaySemi, color: colors.textPrimary, lineHeight: 20 },
+  newsCardSummary: { fontSize: 12, color: colors.textSecondary, marginTop: 4, lineHeight: 17 },
 
   // Inputs
   inputGroup: { gap: 6 },
-  inputLabel: { fontSize: 13, fontWeight: "800", color: colors.primaryDark },
+  inputLabel: { fontSize: 13, fontWeight: "700", color: colors.textPrimary },
   inputWrapper: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 14,
+    borderRadius: 16,
     paddingHorizontal: 14,
-    minHeight: 50
+    minHeight: 54
   },
   inputIcon: { marginRight: 10 },
-  inputField: { flex: 1, fontSize: 14, color: colors.primaryDark, paddingVertical: 10 },
+  inputField: { flex: 1, fontSize: 15, color: colors.textPrimary, paddingVertical: 10 },
   eyeIcon: { padding: 4 },
 
-  // KPI Grid - Responsive Flex Basis & Symmetrical Margins
   kpiGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -3397,38 +4033,13 @@ const styles = StyleSheet.create({
     columnGap: 8,
     marginVertical: 4
   },
-  kpiCard: {
-    width: "48%",
-    minHeight: 124,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    justifyContent: "space-between",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2
-  },
-  kpiIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  kpiValue: { fontSize: 24, fontWeight: "900", letterSpacing: -0.5 },
-  kpiTitle: { fontSize: 13, fontWeight: "800", color: colors.primaryDark, marginTop: 4 },
+  kpiCard: { width: "48%", minHeight: 118, backgroundColor: "#FFFFFF", borderRadius: 20, padding: 14, borderWidth: 1, borderColor: colors.borderLight, justifyContent: "space-between" },
+  kpiIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  kpiValue: { fontSize: 28, fontFamily: fonts.display, letterSpacing: -0.5 },
+  kpiTitle: { fontSize: 13, fontWeight: "700", color: colors.textPrimary, marginTop: 4 },
   kpiSubtitle: { fontSize: 11, color: colors.textMuted, marginTop: 2 },
 
   // Welcome Hero
-  welcomeHeroCard: {
-    backgroundColor: colors.cardBg,
-    borderRadius: 20,
-    padding: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
-    flexDirection: "row",
-    alignItems: "center"
-  },
-  welcomeHeroHello: { fontSize: 13, color: colors.textMuted, fontWeight: "700" },
-  welcomeHeroName: { fontSize: 22, fontWeight: "900", color: colors.primaryDark },
   zoneBadge: {
     flexDirection: "row",
     alignItems: "center",
@@ -3437,38 +4048,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 20,
-    alignSelf: "flex-start",
-    marginTop: 6
+    alignSelf: "center",
+    marginTop: 4
   },
-  zoneBadgeText: { fontSize: 11, fontWeight: "800", color: colors.primary },
+  zoneBadgeText: { fontSize: 12, fontWeight: "600", color: colors.primary },
 
   // Map Container
-  mapContainer: {
-    width: "100%",
-    borderRadius: 20,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 3
-  },
-  mapNativeCard: {
-    backgroundColor: colors.mintSoft,
-    borderRadius: 20,
-    padding: 24,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    borderWidth: 1,
-    borderColor: colors.mintSurface
-  },
+  mapContainer: { width: "100%", borderRadius: 22, overflow: "hidden", borderWidth: 1, borderColor: colors.borderLight, backgroundColor: colors.sand },
 
   // Priority Reports
   priorityCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
     borderWidth: 1,
     borderColor: colors.border,
@@ -3477,33 +4068,11 @@ const styles = StyleSheet.create({
   },
   priorityCardHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
   urgencyDot: { width: 10, height: 10, borderRadius: 5 },
-  priorityCardTitle: { fontSize: 14, fontWeight: "800", color: colors.primaryDark, flex: 1 },
-  statusBadgeSmall: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
-  statusBadgeSmallText: { fontSize: 10, fontWeight: "800" },
+  priorityCardTitle: { fontSize: 15, fontWeight: "700", color: colors.textPrimary, flex: 1 },
   priorityCardAddress: { fontSize: 12, color: colors.textSecondary },
-  priorityCardComment: { fontSize: 12, color: colors.textMuted, fontStyle: "italic" },
-  priorityCardActions: { flexDirection: "row", gap: 8, marginTop: 4 },
-  actionChipButton: {
-    backgroundColor: colors.primary,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
-    alignSelf: "flex-start"
-  },
-  actionChipButtonText: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
+  priorityCardComment: { fontSize: 13, color: colors.textSecondary, fontStyle: "italic", lineHeight: 19 },
 
   // Citizen Action
-  citizenActionCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 20,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: "center",
-    gap: 8
-  },
-  citizenActionTitle: { fontSize: 16, fontWeight: "900", color: colors.primaryDark },
-  citizenActionText: { fontSize: 12, color: colors.textSecondary, textAlign: "center", lineHeight: 18 },
 
   // Modals & Stepper
   modalSafeArea: {
@@ -3514,38 +4083,37 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 28) : 0
   },
-  modalTopNav: { flexDirection: "row", alignItems: "center", padding: 18, gap: 12, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: "#FFFFFF" },
-  modalCloseBtn: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.background, alignItems: "center", justifyContent: "center" },
-  modalHeaderTitle: { fontSize: 18, fontWeight: "900", color: colors.primaryDark },
-  modalHeaderSubtitle: { fontSize: 12, color: colors.textMuted, marginTop: 2 },
+  modalTopNav: { flexDirection: "row", alignItems: "center", padding: 18, gap: 12, borderBottomWidth: 1, borderBottomColor: colors.borderLight, backgroundColor: colors.paper },
+  modalCloseBtn: { width: 40, height: 40, borderRadius: 12, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
+  modalHeaderTitle: { fontSize: 22, fontFamily: fonts.display, color: colors.primaryDark },
+  modalHeaderSubtitle: { fontSize: 13, color: colors.textSecondary, marginTop: 2 },
   modalScrollBody: { padding: 20, gap: 18, paddingBottom: 40 },
 
-  stepperRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", paddingVertical: 14, backgroundColor: "#FFFFFF", borderBottomWidth: 1, borderBottomColor: colors.borderLight },
-  stepCircle: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.borderLight, alignItems: "center", justifyContent: "center" },
-  stepCircleActive: { backgroundColor: colors.primary },
+  stepperRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", paddingVertical: 14, backgroundColor: colors.paper },
+  stepCircle: { width: 30, height: 30, borderRadius: 15, backgroundColor: colors.sand, alignItems: "center", justifyContent: "center" },
+  stepCircleActive: { backgroundColor: colors.primaryDark },
   stepNumber: { fontSize: 13, fontWeight: "800", color: colors.textMuted },
   stepNumberActive: { color: "#FFFFFF" },
-  stepLine: { width: 50, height: 3, backgroundColor: colors.borderLight, marginHorizontal: 6 },
-  stepLineActive: { backgroundColor: colors.primary },
+  stepLine: { width: 46, height: 2, backgroundColor: colors.sand, marginHorizontal: 6 },
+  stepLineActive: { backgroundColor: colors.primaryDark },
 
-  // Categories Grid (Screen 2 du Mockup) - Responsive Flex Basis
   categoryGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   categoryTile: {
     flexGrow: 1,
     flexBasis: "29%",
     minWidth: 92,
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 10,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderLight,
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    minHeight: 84
+    minHeight: 92
   },
   categoryIconCircle: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  categoryTileText: { fontSize: 11, fontWeight: "800", color: colors.primaryDark, textAlign: "center" },
+  categoryTileText: { fontSize: 12, fontWeight: "700", color: colors.textPrimary, textAlign: "center" },
 
   // Urgency Selector - Responsive Flex Basis
   urgencyRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -3561,7 +4129,7 @@ const styles = StyleSheet.create({
     alignItems: "center"
   },
   urgencyOptionTitle: { fontSize: 12, fontWeight: "800" },
-  urgencyOptionDesc: { fontSize: 9, color: colors.textMuted, textAlign: "center", marginTop: 2 },
+  urgencyOptionDesc: { fontSize: 10, color: colors.textMuted, textAlign: "center", marginTop: 2 },
 
   gpsSelectButton: {
     flexDirection: "row",
@@ -3573,29 +4141,29 @@ const styles = StyleSheet.create({
     padding: 12,
     gap: 10
   },
-  gpsIconCircle: { width: 32, height: 32, borderRadius: 10, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  gpsIconCircle: { width: 32, height: 32, borderRadius: 10, backgroundColor: colors.clay, alignItems: "center", justifyContent: "center" },
   gpsSelectText: { flex: 1, fontSize: 13, fontWeight: "700", color: colors.primaryDark },
   backStepButton: {
-    minHeight: 52,
+    minHeight: 54,
     paddingHorizontal: 20,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 16,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center"
   },
-  backStepButtonText: { fontSize: 14, fontWeight: "800", color: colors.textSecondary },
+  backStepButtonText: { fontSize: 15, fontWeight: "700", color: colors.textSecondary },
 
   mediaButtonsRow: { flexDirection: "row", gap: 12 },
   mediaBtn: {
     flex: 1,
-    minHeight: 64,
-    borderWidth: 1,
+    minHeight: 72,
+    borderWidth: 1.5,
     borderStyle: "dashed",
-    borderColor: colors.primary,
+    borderColor: colors.mintSurface,
     borderRadius: 14,
-    backgroundColor: colors.mintSoft,
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
     gap: 4
@@ -3604,17 +4172,16 @@ const styles = StyleSheet.create({
   imagePreviewWrap: { position: "relative", height: 160, borderRadius: 16, overflow: "hidden" },
   imagePreview: { width: "100%", height: "100%", resizeMode: "cover" },
   removeImageBadge: { position: "absolute", top: 8, right: 8, backgroundColor: colors.danger, borderRadius: 14, padding: 4 },
-  summaryNotice: { flexDirection: "row", gap: 10, backgroundColor: colors.mintSoft, borderRadius: 14, padding: 12, alignItems: "center" },
+  summaryNotice: { flexDirection: "row", gap: 10, backgroundColor: colors.mintSoft, borderRadius: 14, padding: 14, alignItems: "center" },
   summaryNoticeText: { fontSize: 12, color: colors.primaryDark, flex: 1, lineHeight: 17 },
 
-  // Auth Screen (Screen 3 Mockup)
-  authTitle: { fontSize: 26, fontWeight: "900", color: colors.primaryDark, textAlign: "center" },
-  authSubtitle: { fontSize: 13, color: colors.textSecondary, textAlign: "center", marginTop: 4, marginBottom: 12 },
-  authTabs: { flexDirection: "row", backgroundColor: "#FFFFFF", borderRadius: 14, padding: 4, borderWidth: 1, borderColor: colors.border, marginBottom: 14 },
-  authTabItem: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: "center" },
-  authTabItemActive: { backgroundColor: colors.primary },
-  authTabText: { fontSize: 13, fontWeight: "700", color: colors.textSecondary },
-  authTabTextActive: { color: "#FFFFFF", fontWeight: "800" },
+  authTitle: { fontSize: 30, lineHeight: 36, fontFamily: fonts.display, color: colors.primaryDark, textAlign: "center" },
+  authSubtitle: { fontSize: 14, lineHeight: 20, color: colors.textSecondary, textAlign: "center", marginTop: 6, marginBottom: 16, paddingHorizontal: 12 },
+  authTabs: { flexDirection: "row", backgroundColor: colors.sand, borderRadius: 14, padding: 4, marginBottom: 16 },
+  authTabItem: { flex: 1, paddingVertical: 11, borderRadius: 11, alignItems: "center" },
+  authTabItemActive: { backgroundColor: "#FFFFFF", elevation: 1, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 4, shadowOffset: { width: 0, height: 1 } },
+  authTabText: { fontSize: 14, fontWeight: "600", color: colors.textMuted },
+  authTabTextActive: { color: colors.primaryDark, fontWeight: "700" },
   rolePicker: { flexDirection: "row", gap: 8, marginTop: 6, flexWrap: "wrap" },
   roleChip: {
     flexGrow: 1,
@@ -3624,142 +4191,46 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    paddingVertical: 10,
+    paddingVertical: 11,
     backgroundColor: "#FFFFFF",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border
   },
-  roleChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  roleChipText: { fontSize: 11, fontWeight: "700", color: colors.primaryDark },
+  roleChipActive: { backgroundColor: colors.primaryDark, borderColor: colors.primaryDark },
+  roleChipText: { fontSize: 12, fontWeight: "700", color: colors.textPrimary },
   roleChipTextActive: { color: "#FFFFFF" },
   backArrowBtn: { width: 40, height: 40, borderRadius: 12, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, marginBottom: 6 },
-  legalSmallLink: { fontSize: 11, color: colors.primary, textDecorationLine: "underline", textAlign: "center" },
 
   // Topbar
-  topbarModern: {
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    width: "100%",
-    maxWidth: 680,
-    alignSelf: "center"
-  },
-  topbarRight: { flexDirection: "row", alignItems: "center", gap: 10 },
-  userProfilePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: colors.mintSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: colors.mintSurface
-  },
-  userAvatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
-  userAvatarText: { color: "#FFFFFF", fontWeight: "900", fontSize: 11 },
-  userNamePill: { fontSize: 12, fontWeight: "800", color: colors.primaryDark, maxWidth: 110 },
-  userRolePill: { fontSize: 9, color: colors.primary, fontWeight: "700" },
 
-  // Bottom Tab Bar (Match Mockup Style) - Responsive Spacing Android & iOS
-  bottomTabBar: {
-    position: "absolute",
-    bottom: 0,
-    left: 0,
-    right: 0,
-    width: "100%",
-    maxWidth: 680,
-    alignSelf: "center",
-    marginHorizontal: "auto",
-    height: Platform.select({ android: 78, ios: 84, default: 72 }),
-    backgroundColor: "#FFFFFF",
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-around",
-    paddingHorizontal: 8,
-    paddingTop: 6,
-    paddingBottom: Platform.select({ android: 14, ios: 22, default: 8 }),
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: -3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 10,
-    zIndex: 100
-  },
-  tabBarItem: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 3,
-    paddingVertical: 4
-  },
-  tabBarText: { fontSize: 10, color: colors.textMuted, fontWeight: "700" },
-  tabBarTextActive: { color: colors.primary, fontWeight: "800" },
-  centerFloatingButton: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: -22,
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 10,
-    elevation: 8
-  },
 
   // Map Filter Bar
-  mapFilterBar: {
-    paddingVertical: 10,
-    backgroundColor: "#FFFFFF",
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    width: "100%",
-    maxWidth: 680,
-    alignSelf: "center"
-  },
-  mapFilterChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border },
-  mapFilterChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  mapFilterChipText: { fontSize: 11, fontWeight: "700", color: colors.primaryDark },
-  mapFilterChipTextActive: { color: "#FFFFFF" },
 
   // Report Items List
-  sectionContainer: { gap: 12 },
   sectionHeaderRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  sectionHeaderTitle: { fontSize: 18, fontWeight: "900", color: colors.primaryDark },
-  seeAllLink: { fontSize: 12, fontWeight: "800", color: colors.primary },
+  sectionHeaderTitle: { fontSize: 24, fontFamily: fonts.display, color: colors.textPrimary },
+  seeAllLink: { fontSize: 13, fontWeight: "700", color: colors.primary },
   smallAddBtn: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: colors.primary, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 },
   smallAddBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
   filterChipsRow: { flexDirection: "row", gap: 8, marginVertical: 4, flexWrap: "wrap" },
-  filterChipItem: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border },
-  filterChipItemActive: { backgroundColor: colors.primaryDark, borderColor: colors.primaryDark },
-  filterChipText: { fontSize: 11, fontWeight: "700", color: colors.textSecondary },
+  filterChipItem: { paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.borderLight },
+  filterChipItemActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  filterChipText: { fontSize: 13, fontWeight: "600", color: colors.textPrimary },
   filterChipTextActive: { color: "#FFFFFF" },
 
-  reportItemCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 16, borderWidth: 1, borderColor: colors.border, gap: 8, marginBottom: 8 },
+  reportItemCard: { backgroundColor: "#FFFFFF", borderRadius: 22, padding: 16, borderWidth: 1, borderColor: colors.borderLight, gap: 8, marginBottom: 8 },
   reportCardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  reportItemTitle: { fontSize: 15, fontWeight: "800", color: colors.primaryDark },
+  reportItemTitle: { fontSize: 15, fontWeight: "700", color: colors.textPrimary },
   statusPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
   statusPillText: { fontSize: 10, fontWeight: "800" },
   reportItemMeta: { fontSize: 12, color: colors.textMuted },
-  reportItemComment: { fontSize: 13, color: colors.textSecondary, lineHeight: 19 },
+  reportItemComment: { fontSize: 14, color: colors.textSecondary, lineHeight: 20 },
   needsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
   needTagPill: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: colors.mintSoft, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 10 },
   needTagText: { fontSize: 11, fontWeight: "700", color: colors.primary },
   imageCardWrapper: { position: "relative", width: "100%", height: 180, borderRadius: 14, overflow: "hidden", marginTop: 6 },
   reportCardImage: { width: "100%", height: "100%", resizeMode: "cover" },
-  priorityImageWrapper: { position: "relative", width: "100%", height: 130, borderRadius: 12, overflow: "hidden", marginBottom: 8 },
-  priorityCardImage: { width: "100%", height: "100%", resizeMode: "cover" },
   imageZoomBadge: { position: "absolute", bottom: 8, right: 8, flexDirection: "row", alignItems: "center", gap: 5, backgroundColor: "rgba(6,61,46,0.85)", paddingHorizontal: 10, paddingVertical: 5, borderRadius: 20 },
   imageZoomBadgeText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   reportActionRow: { flexDirection: "row", gap: 8, marginTop: 8 },
@@ -3769,14 +4240,6 @@ const styles = StyleSheet.create({
   resolveActionBtnText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
 
   // Donations
-  donationCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 16, borderWidth: 1, borderColor: colors.border, gap: 8, marginBottom: 10 },
-  donationImageWrapper: { position: "relative", width: "100%", height: 180, borderRadius: 14, overflow: "hidden", marginBottom: 8 },
-  donationCardImage: { width: "100%", height: "100%", resizeMode: "cover" },
-  donationCardHeader: { flexDirection: "row", alignItems: "center", gap: 10 },
-  donationIconBox: { width: 42, height: 42, borderRadius: 12, backgroundColor: colors.mintSoft, alignItems: "center", justifyContent: "center" },
-  donationTitle: { fontSize: 15, fontWeight: "800", color: colors.primaryDark },
-  donationQty: { fontSize: 12, color: colors.primary, fontWeight: "700" },
-  donationMeta: { fontSize: 12, color: colors.textMuted },
 
   // Lightbox Modal
   lightboxOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.92)", justifyContent: "space-between" },
@@ -3788,13 +4251,9 @@ const styles = StyleSheet.create({
 
   // Profile Modal
   profileHeroBox: { alignItems: "center", paddingVertical: 16, gap: 8 },
-  profileBigAvatar: { width: 68, height: 68, borderRadius: 34, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  profileBigAvatar: { width: 72, height: 72, borderRadius: 36, backgroundColor: colors.clay, alignItems: "center", justifyContent: "center" },
   profileBigAvatarText: { color: "#FFFFFF", fontSize: 24, fontWeight: "900" },
-  profileHeroName: { fontSize: 20, fontWeight: "900", color: colors.primaryDark },
-  profileInfoList: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 16, borderWidth: 1, borderColor: colors.border, gap: 12, marginVertical: 10 },
-  profileInfoRow: { gap: 2 },
-  profileInfoLabel: { fontSize: 11, fontWeight: "700", color: colors.textMuted },
-  profileInfoValue: { fontSize: 14, fontWeight: "700", color: colors.primaryDark },
+  profileHeroName: { fontSize: 24, fontFamily: fonts.display, color: colors.primaryDark },
   settingsMenuBtn: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 14, borderWidth: 1, borderColor: colors.border },
   settingsMenuBtnText: { flex: 1, fontSize: 13, fontWeight: "800", color: colors.primaryDark },
   settingsMenuBtnDanger: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#FEF2F2", padding: 14, borderRadius: 14, borderWidth: 1, borderColor: "#FECACA", marginTop: 8 },
@@ -3811,16 +4270,14 @@ const styles = StyleSheet.create({
     width: "100%",
     maxWidth: 480
   },
-  confirmBoxTitle: { fontSize: 18, fontWeight: "900", color: colors.primaryDark, textAlign: "center" },
+  confirmBoxTitle: { fontSize: 21, fontFamily: fonts.display, color: colors.primaryDark, textAlign: "center" },
   confirmBoxText: { fontSize: 13, color: colors.textSecondary, textAlign: "center", lineHeight: 19 },
 
   // Common Helpers
-  bodyMuted: { fontSize: 12, color: colors.textSecondary },
-  emptyCard: { backgroundColor: "#FFFFFF", borderRadius: 18, padding: 24, alignItems: "center", gap: 8, borderWidth: 1, borderColor: colors.border },
-  emptyCardTitle: { fontSize: 16, fontWeight: "800", color: colors.primaryDark },
-  legalFooterLink: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 16 },
-  legalFooterText: { fontSize: 12, color: colors.primary, fontWeight: "800", textDecorationLine: "underline" },
-  formSectionLabel: { fontSize: 14, fontWeight: "900", color: colors.primaryDark },
+  bodyMuted: { fontSize: 13, color: colors.textSecondary, lineHeight: 19 },
+  emptyCard: { backgroundColor: "#FFFFFF", borderRadius: 22, padding: 24, alignItems: "center", gap: 8, borderWidth: 1, borderColor: colors.borderLight },
+  emptyCardTitle: { fontSize: 18, fontFamily: fonts.displaySemi, color: colors.textPrimary },
+  formSectionLabel: { fontSize: 17, fontFamily: fonts.displaySemi, color: colors.textPrimary },
 
   // Emergency Call Banner (Urgence médicale / 15 & 18)
   emergencyCallBanner: {
@@ -3868,48 +4325,161 @@ const styles = StyleSheet.create({
   },
 
   // Emergency Numbers Grid (Espace Citoyen)
-  emergencyNumGrid: {
+
+  // Accueil public, cartes et éléments ajoutés
+  buttonClay: { backgroundColor: colors.clay },
+  calloutBox: { width: 220, padding: 4, gap: 3 },
+  calloutTitle: { fontSize: 14, fontWeight: "700", color: colors.textPrimary },
+  calloutText: { fontSize: 12, color: colors.textSecondary },
+  calloutLink: { fontSize: 12, fontWeight: "700", color: colors.primary, marginTop: 4 },
+  mapEmptyBadge: { position: "absolute", left: 12, right: 12, bottom: 12, backgroundColor: "rgba(255,255,255,0.95)", borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12 },
+  mapEmptyText: { fontSize: 12, color: colors.textSecondary, textAlign: "center", fontWeight: "600" },
+  mapFab: { position: "absolute", right: 12, top: 12, width: 40, height: 40, borderRadius: 12, backgroundColor: "#FFFFFF", alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.border, elevation: 2 },
+  mapLocateChip: { position: "absolute", right: 10, bottom: 10, flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "#FFFFFF", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1, borderColor: colors.border, elevation: 2 },
+  mapLocateChipText: { fontSize: 12, fontWeight: "700", color: colors.primaryDark },
+  mapHint: { fontSize: 12, color: colors.textMuted, lineHeight: 17 },
+  radiusRow: { flexDirection: "row", gap: 8 },
+  radiusChip: { flex: 1, alignItems: "center", paddingVertical: 9, borderRadius: 10, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.border },
+  radiusChipActive: { backgroundColor: colors.primaryDark, borderColor: colors.primaryDark },
+  radiusChipText: { fontSize: 13, fontWeight: "700", color: colors.textSecondary },
+  radiusChipTextActive: { color: "#FFFFFF" },
+  metaRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  sosCard: { backgroundColor: colors.primaryDark, borderRadius: 24, padding: 18, gap: 6 },
+  sosTitle: { fontSize: 20, fontFamily: fonts.display, color: "#FFFFFF" },
+  sosRow: { flexDirection: "row", gap: 8, marginTop: 10 },
+  sosBtn: { flex: 1, backgroundColor: "rgba(255,255,255,0.08)", borderWidth: 1, borderColor: "rgba(255,255,255,0.16)", borderRadius: 14, paddingVertical: 12, alignItems: "center" },
+  sosBtnNum: { fontSize: 24, fontFamily: fonts.display, color: colors.clay },
+  sosBtnLabel: { fontSize: 11, color: "#DCEDE5", fontWeight: "600", marginTop: 2 },
+  cardTitle: { fontSize: 17, fontFamily: fonts.displaySemi, color: colors.textPrimary },
+  legalSection: { backgroundColor: "#FFFFFF", borderRadius: 16, padding: 16, gap: 6, borderWidth: 1, borderColor: colors.border },
+  legalText: { fontSize: 14, lineHeight: 21, color: colors.textSecondary },
+  legalSmallText: { fontSize: 12, lineHeight: 18, color: colors.textMuted, textAlign: "center", marginTop: 14 },
+  legalInlineLink: { color: colors.primary, fontWeight: "700", textDecorationLine: "underline" },
+  footerLinks: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", columnGap: 16, rowGap: 6 },
+  abuseLink: { flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start", marginTop: 4, paddingVertical: 4 },
+  abuseLinkText: { fontSize: 12, color: colors.textMuted, textDecorationLine: "underline" },
+
+  // Maquette : accueil, barre du bas, carte, dons
+  heroTopBar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingHorizontal: 18, paddingTop: 14 },
+  brandPill: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "rgba(255,255,255,0.94)", paddingLeft: 6, paddingRight: 14, paddingVertical: 6, borderRadius: 22 },
+  brandPillText: { fontFamily: fonts.display, fontSize: 17, color: colors.primaryDark },
+  loginPill: { backgroundColor: "rgba(255,255,255,0.94)", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 20 },
+  loginPillText: { fontSize: 13, fontWeight: "700", color: colors.primaryDark },
+  heroSheet: { flexGrow: 1, backgroundColor: colors.primaryDark, marginTop: -46, borderTopLeftRadius: 46, borderTopRightRadius: 46, paddingHorizontal: 24, paddingTop: 34, paddingBottom: 28, gap: 18, overflow: "hidden" },
+  heroSheetGlow: { position: "absolute", width: 300, height: 300, borderRadius: 150, backgroundColor: "rgba(255,255,255,0.04)", right: -170, top: 470 },
+  heroTitle: { fontFamily: fonts.display, fontSize: 46, lineHeight: 50, color: "#FFFFFF", letterSpacing: -0.8 },
+  heroSwoosh: { width: 118, height: 5, borderRadius: 3, backgroundColor: colors.clay, marginTop: 6, marginLeft: 64, transform: [{ rotate: "-3deg" }] },
+  heroSparks: { position: "absolute", left: 222, top: 56, width: 24, height: 40 },
+  heroSpark: { position: "absolute", left: 0, width: 16, height: 4, borderRadius: 2, backgroundColor: colors.clay },
+  heroText: { fontSize: 16, lineHeight: 24, color: "rgba(255,255,255,0.86)" },
+  heroTiles: { flexDirection: "row", gap: 12 },
+  heroTile: { flex: 1, minHeight: 98, borderRadius: 22, backgroundColor: "rgba(255,255,255,0.09)", borderWidth: 1, borderColor: "rgba(255,255,255,0.14)", alignItems: "center", justifyContent: "center", gap: 8 },
+  heroTileText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
+  startBtn: { height: 60, borderRadius: 30, backgroundColor: "#F3EEE2", alignItems: "center", justifyContent: "center", flexDirection: "row", marginTop: 4 },
+  startBtnText: { fontSize: 19, fontWeight: "700", color: colors.primaryDark },
+  startBtnArrow: { position: "absolute", right: 26 },
+  heroLoginLine: { textAlign: "center", color: "rgba(255,255,255,0.78)", fontSize: 14 },
+  heroLoginLink: { color: "#FFFFFF", fontWeight: "700", textDecorationLine: "underline" },
+  heroSos: { marginTop: 8, gap: 10, paddingTop: 18, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.12)" },
+  heroSosTitle: { color: "rgba(255,255,255,0.8)", fontSize: 13, fontWeight: "600" },
+  heroSosRow: { flexDirection: "row", gap: 8 },
+  heroSosBtn: { flex: 1, borderRadius: 16, paddingVertical: 10, alignItems: "center", backgroundColor: "rgba(255,255,255,0.06)", borderWidth: 1, borderColor: "rgba(255,255,255,0.12)" },
+  heroSosNum: { fontFamily: fonts.display, fontSize: 22, color: colors.clay },
+  heroSosLabel: { fontSize: 11, color: "rgba(255,255,255,0.75)", marginTop: 2 },
+  heroFooter: { alignItems: "center", gap: 6, paddingTop: 6 },
+  heroFooterLink: { fontSize: 13, color: "#FFFFFF", fontWeight: "600", textDecorationLine: "underline" },
+  heroFooterMuted: { fontSize: 12, color: "rgba(255,255,255,0.55)" },
+  tabBar: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: "100%",
+    maxWidth: 680,
+    alignSelf: "center",
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 10,
-    justifyContent: "space-between"
-  },
-  emergencyNumCard: {
-    width: "48%",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
     alignItems: "center",
-    gap: 4,
-    shadowColor: "#000",
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1
+    justifyContent: "space-around",
+    backgroundColor: colors.primaryDark,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 8,
+    paddingTop: 10,
+    paddingBottom: Platform.select({ ios: 26, android: 14, default: 12 }),
+    elevation: 14,
+    shadowColor: "#1A2B22", shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: -4 },
+    zIndex: 100
   },
-  emergencyNumBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 2
-  },
-  emergencyNumNumber: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: colors.primaryDark
-  },
-  emergencyNumLabel: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: colors.textPrimary
-  },
-  emergencyNumDesc: {
-    fontSize: 10,
-    color: colors.textMuted,
-    textAlign: "center"
-  }
+  tabItem: { flex: 1, alignItems: "center", justifyContent: "center", gap: 3, paddingVertical: 8, borderRadius: 18, marginHorizontal: 2 },
+  tabItemActive: { backgroundColor: "rgba(255,255,255,0.12)" },
+  tabText: { fontSize: 10.5, color: "rgba(255,255,255,0.6)", fontWeight: "600" },
+  tabTextActive: { color: "#FFFFFF", fontWeight: "700" },
+  tabCenter: { width: 60, height: 60, borderRadius: 30, backgroundColor: colors.clay, alignItems: "center", justifyContent: "center", marginTop: -34, marginHorizontal: 4, borderWidth: 5, borderColor: colors.background, elevation: 8, shadowColor: colors.clay, shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
+  avatar: { backgroundColor: colors.clay, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#FFFFFF" },
+  avatarText: { color: "#FFFFFF", fontWeight: "800" },
+  avatarDot: { position: "absolute", right: -1, bottom: -1, width: 13, height: 13, borderRadius: 7, backgroundColor: colors.success, borderWidth: 2, borderColor: colors.background },
+  homeHeader: { flexDirection: "row", alignItems: "center", gap: 12, paddingTop: 4 },
+  homeHello: { fontFamily: fonts.display, fontSize: 30, color: colors.textPrimary, letterSpacing: -0.5 },
+  homeSub: { fontSize: 14, color: colors.textSecondary, marginTop: 2, lineHeight: 20 },
+  homeHero: { height: 188, borderRadius: 28, backgroundColor: colors.primaryDark, overflow: "hidden" },
+  homeHeroPhoto: { position: "absolute", right: 0, top: 0, bottom: 0, width: "56%", height: "100%", resizeMode: "cover" },
+  homeHeroCurve: { position: "absolute", left: 0, top: 0, bottom: 0, width: "60%", backgroundColor: colors.primaryDark, borderTopRightRadius: 46, borderBottomRightRadius: 150 },
+  homeHeroBody: { flex: 1, padding: 22, justifyContent: "space-between" },
+  homeHeroTitle: { fontFamily: fonts.display, fontSize: 24, lineHeight: 29, color: "#FFFFFF", maxWidth: "66%" },
+  orangeRound: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.clay, alignItems: "center", justifyContent: "center" },
+  orangeRoundSmall: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.clay, alignItems: "center", justifyContent: "center" },
+  statsCard: { flexDirection: "row", backgroundColor: "#FFFFFF", borderRadius: 24, paddingVertical: 16, borderWidth: 1, borderColor: colors.borderLight, shadowColor: "#1A2B22", shadowOpacity: 0.05, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 2 },
+  statCol: { flex: 1, alignItems: "center", gap: 3, paddingHorizontal: 6 },
+  statColDivider: { borderLeftWidth: 1, borderLeftColor: colors.borderLight },
+  statValue: { fontFamily: fonts.display, fontSize: 26, color: colors.textPrimary, marginTop: 2 },
+  statLabel: { fontSize: 12, color: colors.textSecondary, textAlign: "center" },
+  homeSectionTitle: { fontFamily: fonts.display, fontSize: 20, color: colors.textPrimary },
+  quickRow: { flexDirection: "row", gap: 12, marginTop: -6 },
+  quickCard: { flex: 1, backgroundColor: "#FFFFFF", borderRadius: 22, padding: 16, minHeight: 116, justifyContent: "space-between", borderWidth: 1, borderColor: colors.borderLight },
+  quickBottom: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 6, marginTop: 14 },
+  quickText: { fontSize: 14, fontWeight: "600", color: colors.textPrimary, lineHeight: 19, flex: 1 },
+  nearCard: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "#FFFFFF", borderRadius: 22, padding: 16, minHeight: 86, overflow: "hidden", borderWidth: 1, borderColor: colors.borderLight },
+  nearPhoto: { position: "absolute", right: 0, top: 0, bottom: 0, width: "46%", height: "100%", resizeMode: "cover" },
+  nearFade: { position: "absolute", right: "30%", top: -30, bottom: -30, width: 110, backgroundColor: "#FFFFFF", borderTopRightRadius: 80, borderBottomRightRadius: 80 },
+  nearTitle: { fontSize: 16, fontWeight: "700", color: colors.textPrimary },
+  nearSub: { fontSize: 13, color: colors.textSecondary, marginTop: 2 },
+  listRow: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "#FFFFFF", borderRadius: 20, padding: 12, borderWidth: 1, borderColor: colors.borderLight },
+  listThumb: { width: 64, height: 64, borderRadius: 14 },
+  listThumbIcon: { backgroundColor: colors.mintSoft, alignItems: "center", justifyContent: "center" },
+  listTitle: { fontSize: 15, fontWeight: "700", color: colors.textPrimary },
+  listMeta: { fontSize: 12, color: colors.textMuted },
+  urgencyBadge: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 },
+  urgencyBadgeDot: { width: 7, height: 7, borderRadius: 4 },
+  urgencyBadgeText: { fontSize: 11, fontWeight: "700" },
+  statusBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 10 },
+  statusBadgeText: { fontSize: 11, fontWeight: "700" },
+  screenHeader: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingTop: 14, paddingBottom: 10, backgroundColor: colors.background },
+  screenHeaderInline: { gap: 4, paddingTop: 4 },
+  screenTitle: { fontFamily: fonts.display, fontSize: 26, color: colors.textPrimary },
+  screenCount: { fontSize: 13, fontWeight: "700", color: colors.primary, backgroundColor: colors.mintSoft, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, overflow: "hidden" },
+  chipsRow: { gap: 8, paddingHorizontal: 16, paddingBottom: 12 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingVertical: 9, borderRadius: 20, backgroundColor: "#FFFFFF", borderWidth: 1, borderColor: colors.borderLight },
+  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipText: { fontSize: 13, fontWeight: "600", color: colors.textPrimary },
+  chipTextActive: { color: "#FFFFFF" },
+  chipDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.danger },
+  mapSheet: { position: "absolute", left: 12, right: 12, bottom: 12, backgroundColor: "#FFFFFF", borderRadius: 24, padding: 14, paddingTop: 24, elevation: 8, shadowColor: "#1A2B22", shadowOpacity: 0.16, shadowRadius: 16, shadowOffset: { width: 0, height: 6 } },
+  mapSheetHandle: { position: "absolute", top: 8, alignSelf: "center", width: 38, height: 4, borderRadius: 2, backgroundColor: colors.border },
+  mapSheetPhoto: { width: 86, height: 86, borderRadius: 16 },
+  mapSheetTitle: { fontSize: 16, fontWeight: "700", color: colors.textPrimary },
+  mapSheetGo: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  mapSheetClose: { position: "absolute", top: 6, right: 10, padding: 4 },
+  emergencyNumBox: { width: 60, height: 60, borderRadius: 16, alignItems: "center", justifyContent: "center" },
+  emergencyNumBig: { fontFamily: fonts.display, fontSize: 24 },
+  donHero: { borderRadius: 28, overflow: "hidden", backgroundColor: colors.mintSoft },
+  donHeroPhoto: { width: "100%", height: 150, resizeMode: "cover" },
+  donHeroCard: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "#FFFFFF", margin: 12, marginTop: -42, borderRadius: 22, padding: 16, elevation: 4, shadowColor: "#1A2B22", shadowOpacity: 0.1, shadowRadius: 12, shadowOffset: { width: 0, height: 4 } },
+  donHeroTitle: { fontFamily: fonts.display, fontSize: 21, color: colors.textPrimary },
+  donHeroText: { fontSize: 13, color: colors.textSecondary, marginTop: 4, lineHeight: 18 },
+  greenSquareBtn: { width: 48, height: 48, borderRadius: 16, backgroundColor: colors.primaryDark, alignItems: "center", justifyContent: "center" },
+  impactCard: { backgroundColor: colors.mintSoft, borderRadius: 24, padding: 18, gap: 10 },
+  impactTitle: { fontSize: 16, fontWeight: "700", color: colors.textPrimary },
+  impactValue: { fontFamily: fonts.display, fontSize: 32, color: colors.primaryDark },
+  impactText: { fontSize: 13, color: colors.textSecondary, lineHeight: 18 }
 });
 

@@ -2,22 +2,50 @@
   "expo": {
     "name": "Solid'Aid",
     "slug": "solidaid",
-    "version": "1.0.1",
+    "version": "1.0.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "fr.solidaid.app",
+      "buildNumber": "1",
+      "icon": "./assets/icon-ios.png",
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Solid'Aid utilise votre position pour orienter les signalements vers les associations locales proches.",
-        "NSCameraUsageDescription": "Solid'Aid a besoin d'accéder à l'appareil photo pour photographier la situation ou les denrées à signaler.",
-        "NSPhotoLibraryUsageDescription": "Solid'Aid accède à vos photos pour vous permettre de joindre une photo à un signalement ou un don."
+        "CFBundleDevelopmentRegion": "fr",
+        "NSLocationWhenInUseUsageDescription": "Solid'Aid utilise votre position seulement quand l'app est ouverte, pour placer un signalement sur la carte (par exemple une personne sans abri près de chez vous) et prévenir l'association la plus proche.",
+        "NSCameraUsageDescription": "Solid'Aid utilise l'appareil photo si vous voulez photographier une situation ou des denrées à donner. La photo est envoyée uniquement à l'association concernée.",
+        "NSPhotoLibraryUsageDescription": "Solid'Aid accède seulement à la photo que vous choisissez, pour l'ajouter à un signalement, à un don ou à votre profil. Rien n'est publié."
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": ["CA92.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": ["C617.1", "0A2A.1", "3B52.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": ["E174.1", "85F4.1"]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": ["35F9.1"]
+          }
+        ]
       }
     },
     "android": {
       "package": "fr.solidaid.app",
-      "versionCode": 4,
+      "versionCode": 7,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -44,14 +72,20 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Solid'Aid utilise votre position pour orienter les signalements vers les associations locales proches."
+          "locationWhenInUsePermission": "Solid'Aid utilise votre position seulement quand l'app est ouverte, pour placer un signalement sur la carte (par exemple une personne sans abri près de chez vous) et prévenir l'association la plus proche.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false,
+          "locationFullAccuracyPermission": false,
+          "motionUsagePermission": false,
+          "isIosBackgroundLocationEnabled": false
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Solid'Aid accède à votre galerie photo pour vous permettre de joindre une photo à un signalement ou un don.",
-          "cameraPermission": "Solid'Aid a besoin d'accéder à l'appareil photo pour photographier la situation observée ou les denrées."
+          "photosPermission": "Solid'Aid accède seulement à la photo que vous choisissez, pour l'ajouter à un signalement, à un don ou à votre profil. Rien n'est publié.",
+          "cameraPermission": "Solid'Aid utilise l'appareil photo si vous voulez photographier une situation ou des denrées à donner. La photo est envoyée uniquement à l'association concernée.",
+          "microphonePermission": false
         }
       ],
       "expo-font",
@@ -63,12 +97,23 @@
           "backgroundColor": "#FFFFFF"
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "react-native-maps",
+        {
+          "androidGoogleMapsApiKey": "AIzaSyDFXqCE6wRQKJjOkevoEZEUWCbVkJIlCXs"
+        }
+      ],
       [
         "expo-build-properties",
         {
           "android": {
-            "compileSdkVersion": 36,
+            "compileSdkVersion": 37,
             "targetSdkVersion": 36,
             "usesCleartextTraffic": false
           }
