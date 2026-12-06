@@ -7,13 +7,14 @@ import { User } from "../models/User.js";
 import { findMatchingAssociations } from "../services/routing.js";
 import { sendMail } from "../services/mailer.js";
 import { recordAudit } from "../services/audit.js";
+import { cleanText } from "../services/moderation.js";
 
 const router = asyncRouter();
 
 const quickReportSchema = z.object({
   coordinates: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]),
-  addressHint: z.string().max(300).optional(),
-  comment: z.string().max(2000).optional(),
+  addressHint: z.string().max(300).transform(cleanText).optional(),
+  comment: z.string().max(2000).transform(cleanText).optional(),
   imageUrl: imageField(),
   urgency: z.enum(["green", "yellow", "red"]).default("yellow"),
   needs: z.array(z.enum(["hygiene", "clothes", "food", "shelter", "health", "psychological", "other"])).default([])
@@ -62,12 +63,12 @@ router.use(auth, requireValidatedOrganization);
 const reportSchema = z.object({
   type: z.enum(["individual", "group"]),
   coordinates: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]),
-  addressHint: z.string().max(300).optional(),
-  comment: z.string().max(2000).optional(),
+  addressHint: z.string().max(300).transform(cleanText).optional(),
+  comment: z.string().max(2000).transform(cleanText).optional(),
   imageUrl: imageField(),
   urgency: z.enum(["green", "yellow", "red"]),
   needs: z.array(z.enum(["hygiene", "clothes", "food", "shelter", "health", "psychological", "other"])).default([]),
-  otherNeed: z.string().max(300).optional(),
+  otherNeed: z.string().max(300).transform(cleanText).optional(),
   individual: z.record(z.any()).optional(),
   group: z.record(z.any()).optional()
 });
@@ -135,6 +136,10 @@ router.post("/:id/decline-contact", requireRole("citizen"), async (req, res) => 
 });
 
 router.get("/", async (req, res) => {
+  // Signalements visibles uniquement par leur auteur, les associations affectées et les admins.
+  if (!["citizen", "association", "admin"].includes(req.user.role)) {
+    return res.status(403).json({ message: "Acces refuse." });
+  }
   const { status, urgency, needs } = req.query;
   const filter = {};
   if (status) filter.status = status;

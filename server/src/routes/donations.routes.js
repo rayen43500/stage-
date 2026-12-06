@@ -7,13 +7,14 @@ import { User } from "../models/User.js";
 import { estimateDonationValue } from "../services/valuation.js";
 import { sendMail } from "../services/mailer.js";
 import { distanceMeters } from "../services/routing.js";
+import { cleanText } from "../services/moderation.js";
 
 const router = asyncRouter();
 router.use(auth, requireValidatedOrganization);
 
 const donationSchema = z.object({
-  description: z.string().trim().min(3).max(1000),
-  quantity: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(3).max(1000).transform(cleanText),
+  quantity: z.string().trim().min(1).max(100).transform(cleanText),
   photoUrl: imageField(),
   availableDate: z.coerce.date(),
   pickupSlots: z.array(z.object({ start: z.string().max(20), end: z.string().max(20) })).max(10).default([])

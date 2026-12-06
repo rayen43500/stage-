@@ -3,7 +3,7 @@ import { z } from "zod";
 import { imageField } from "../utils/validators.js";
 import { User } from "../models/User.js";
 import { signToken } from "../services/token.js";
-import { auth } from "../middleware/auth.js";
+import { auth, BLOCKED_MESSAGE } from "../middleware/auth.js";
 import { sendMail } from "../services/mailer.js";
 import { Report } from "../models/Report.js";
 import { FoodDonation } from "../models/FoodDonation.js";
@@ -89,6 +89,7 @@ router.post("/login", async (req, res) => {
   const data = z.object({ email: z.string().trim().toLowerCase().email().max(254), password: z.string().min(1).max(128) }).parse(req.body);
   const user = await User.findOne({ email: data.email, deletedAt: { $exists: false } });
   if (!user || !(await user.comparePassword(data.password))) return res.status(401).json({ message: "Identifiants invalides." });
+  if (user.status === "rejected") return res.status(403).json({ message: BLOCKED_MESSAGE });
   res.json({ token: signToken(user), user: sanitize(user) });
 });
 
@@ -103,6 +104,8 @@ const profileUpdateSchema = z.object({
   avatarUrl: imageField(4_000_000, { allowEmpty: true }),
   services: z.array(z.enum(["hygiene", "clothes", "food", "shelter", "health", "psychological", "other"])).max(7).optional(),
   radiusKm: z.number().min(1).max(100).optional(),
+  // Position du local [longitude, latitude], choisie sur la carte (associations et commerces).
+  interventionCenter: z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]).optional(),
   helloAssoUrl: z.string().max(500).refine((v) => v === "" || /^https:\/\/\S+$/i.test(v), "URL HTTPS requise.").optional()
 });
 
@@ -130,6 +133,13 @@ router.patch("/profile", auth, async (req, res) => {
   if (data.helloAssoUrl !== undefined) updates.helloAssoUrl = data.helloAssoUrl.trim();
   if (data.radiusKm !== undefined && req.user.role === "association") {
     updates["interventionZone.radiusKm"] = data.radiusKm;
+  }
+  if (data.interventionCenter && ["association", "restaurant"].includes(req.user.role)) {
+    updates["interventionZone.center"] = { type: "Point", coordinates: data.interventionCenter };
+    // Zone créée pour la première fois : rayon par défaut (5 km pour une association, point fixe pour un commerce).
+    if (req.user.interventionZone?.radiusKm === undefined && updates["interventionZone.radiusKm"] === undefined) {
+      updates["interventionZone.radiusKm"] = req.user.role === "association" ? 5 : 0;
+    }
   }
 
   const updated = await User.findByIdAndUpdate(req.user._id, { $set: updates }, { new: true });

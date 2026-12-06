@@ -1,6 +1,9 @@
 import jwt from "jsonwebtoken";
 import { User } from "../models/User.js";
 
+export const BLOCKED_MESSAGE =
+  "Ce compte a été suspendu ou refusé par la modération. Pour toute question : contact@dynesistech.fr";
+
 export async function auth(req, res, next) {
   try {
     const header = req.headers.authorization || "";
@@ -13,6 +16,8 @@ export async function auth(req, res, next) {
     const payload = jwt.verify(token, secret, { algorithms: ["HS256"] });
     const user = await User.findById(payload.sub).select("-passwordHash");
     if (!user || user.deletedAt) return res.status(401).json({ message: "Compte introuvable." });
+    // Compte bloqué par la modération (ou structure refusée) : plus aucun accès.
+    if (user.status === "rejected") return res.status(403).json({ message: BLOCKED_MESSAGE });
     req.user = user;
     next();
   } catch {

@@ -16,11 +16,17 @@ export async function findMatchingAssociations(report) {
     }
   });
 
+  // Besoin non précisé ("autre" ou rien) : toute association du secteur doit être prévenue.
+  const needsUnspecified = !report.needs?.length || report.needs.every((need) => need === "other");
+
   return associations
     .filter((association) => {
       const radiusMeters = (association.interventionZone?.radiusKm || 0) * 1000;
       const distance = distanceMeters([lng, lat], association.interventionZone.center.coordinates);
-      const coversNeed = !association.services?.length || report.needs.some((need) => association.services.includes(need));
+      const coversNeed =
+        needsUnspecified ||
+        !association.services?.length ||
+        report.needs.some((need) => association.services.includes(need));
       return distance <= radiusMeters && coversNeed;
     })
     .sort((a, b) => {
